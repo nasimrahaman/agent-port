@@ -21,7 +21,12 @@ agp = "agent_port.cli:main"
 Repository = "https://github.com/nasimrahaman/agent-port"
 
 [tool.setuptools.package-data]
-agent_port = ["*.html"]
+agent_port = [
+    "*.html",
+    "skills/agent-port/SKILL.md",
+    "skills/agent-port/agents/*.yaml",
+    "skills/agent-port/references/*.md",
+]
 
 [tool.ruff]
 line-length = 100

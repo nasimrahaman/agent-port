@@ -7,6 +7,7 @@ import time
 
 from .client import Client, Session
 from .common import PROVIDERS, PortError
+from .prime import SKILL_DIR, TOPICS, guide
 
 
 def parser():
@@ -20,6 +21,10 @@ def parser():
         p.add_argument("--json", action="store_true", help="print machine-readable output")
         return p
 
+    prime = command("prime", "print the offline agent guide or a detailed reference")
+    section = prime.add_mutually_exclusive_group()
+    section.add_argument("topic", choices=TOPICS, nargs="?", help="reference to read")
+    section.add_argument("--path", action="store_true", help="print the bundled skill directory")
     new = command("new", "create a session and optionally start a turn")
     new.add_argument("provider", choices=PROVIDERS)
     new.add_argument("-n", "--name")
@@ -147,6 +152,13 @@ def inspect_native(client, a):
 
 def execute(a):
     op = a.command
+    if op == "prime":
+        if a.path:
+            return output({"path": str(SKILL_DIR)} if a.json else str(SKILL_DIR), a.json)
+        text = guide(a.topic)
+        return output(
+            {"topic": a.topic, "topics": TOPICS, "text": text} if a.json else text, a.json
+        )
     if op == "mcp":
         from .mcp import serve
 

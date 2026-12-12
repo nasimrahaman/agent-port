@@ -1,0 +1,57 @@
+# Read CLI and MCP results
+
+Use `--json` after the CLI subcommand. Read stdout as one JSON value except for the streaming commands below. Times are Unix seconds. Preserve IDs as strings. Treat extra fields as optional.
+
+## Managed records
+
+| Operation | JSON result |
+| --- | --- |
+| `new`, `send` without `--wait` and `show`, `adopt`, `interrupt`, `close` | Session object. Save `id` and `turn` on dispatch. |
+| `ls` | Array of sessions. Operator `ls --all` may also include native records. |
+| `wait`, `new --wait`, `send --wait` | Turn object. Save `session` and `turn`. |
+| `logs`, MCP `events` | Array of events, oldest first within the page. |
+| `attach`, `inspect --follow` | One JSON event per line. |
+| `diff` | String with short Git status and tracked diff against HEAD. Truncated after 250,000 characters. |
+| `status`, `start` | Object with `pid`, `running`, `home`, `max_depth`, `max_children`, `max_jobs`. |
+| `prime` | Object with `topic` (null for the guide), `topics` and Markdown `text`. With `--path` only `path` is returned. |
+
+A managed session looks like this immediately after dispatch.
+
+```json
+{
+  "id": "abc123def456", "name": "review", "parent": null,
+  "provider": "echo", "model": null, "cwd": "/tmp/project",
+  "branch": null, "native_id": null, "created": 1750000000.1,
+  "closed": null, "turn": 1, "status": "running", "updated": 1750000000.2
+}
+```
+
+The stable `id` survives closing. A name can be reused. `turn` starts at 0 before the first prompt. `updated` reflects lifecycle changes and may stay constant while tools run. Session status is `idle`, `closed` or the latest turn status.
+
+```json
+{
+  "session": "abc123def456", "turn": 1, "prompt": "hello",
+  "status": "completed", "answer": "hello", "error": null,
+  "started": 1750000000.2, "finished": 1750000000.3
+}
+```
+
+Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wait can also return `running`, with null answer, error and finish time. Repeat on the same pair. The managed journal's `completed` event may have empty text. Use `wait` to retrieve the answer.
+
+```json
+[{"seq": 42, "session": "abc123def456", "turn": 1, "at": 1750000000.25, "kind": "message", "text": "hello"}]
+```
+
+Event kinds include `created`, `adopted`, `prompt`, `native`, `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
+
+## Native records
+
+- `discover` returns an array. Each record has `id` (provider-prefixed), `native_id`, `provider`, `status` (`open`, `unverified`, `saved`), `provider_state`, `kind`, `cwd`, `updated`, `has_history` and `adoptable`. Some metadata may be unavailable.
+- `inspect` returns `session` (native record), `events` (each with `seq`, `at`, `kind`, `text`) and `cursor`. Pass the page's `cursor` to `--after` even if events were filtered out. Native cursors are byte offsets. In follow mode each event's `seq` is a byte offset.
+- Live Codex `send` and `interrupt` return `id`, `action` (`started`, `steered` or `interrupted`) and `turn_id`. This is an acknowledgement. Observe progress with `inspect`.
+
+## Outcomes
+
+CLI waits exit 0 on completion, 1 on failure or interruption and 124 when the wait deadline expires. Runtime errors with `--json` generally produce `{"error":"..."}`. A failed turn returns the full turn object. Invalid CLI syntax exits 2 with usage on stderr.
+
+For MCP, check `isError` first. Tool errors return explanatory text. Successful `prime` calls return Markdown. Other successful tools encode JSON in `content[0].text`. MCP `wait` omits the prompt and accepts an integer timeout of 0–15 seconds. Always check the turn's own status even when the tool call succeeded.

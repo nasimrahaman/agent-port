@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Port"
+  short_description: "Supervise persistent Codex and Claude Code sessions"
+  default_prompt: "Use $agent-port to find the relevant sessions, coordinate the requested work and verify the results."

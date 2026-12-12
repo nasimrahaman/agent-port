@@ -7,6 +7,7 @@ import sys
 
 from .client import Client
 from .common import LONG_POLL, PROVIDERS, PortError
+from .prime import TOPICS, guide
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TEXT = {"type": "string"}
@@ -14,15 +15,20 @@ BOOL = {"type": "boolean"}
 NUMBER = {"type": "integer", "minimum": 0}
 SESSION = {"type": "string", "description": "Session ID or name"}
 TOOLS = {
+    "prime": (
+        "Read the agent-port operating guide. Omit topic for a quick start.",
+        [],
+        {"topic": {**TEXT, "enum": list(TOPICS)}},
+    ),
     "new": (
-        "Start a child session. Supply prompt to begin immediately. Returns session ID and turn.",
+        "Start a session. Supply prompt to begin immediately. Returns session ID and turn.",
         ["provider"],
         {
             "provider": {"type": "string", "enum": list(PROVIDERS)},
             "prompt": TEXT,
             "name": TEXT,
             "model": TEXT,
-            "worktree": BOOL,
+            "worktree": {**BOOL, "description": "Use a separate Git checkout of committed HEAD"},
         },
     ),
     "list": (
@@ -133,6 +139,8 @@ def invoke(client, name, args, *, native=False):
         prop = schema["properties"].get(key)
         if not prop or type(value) is not types[prop["type"]]:
             raise PortError(f"Invalid argument: {key}")
+    if name == "prime":
+        return guide(mcp=True, **args)
     if name == "new":
         return client.create(**args)
     if name == "wait":
@@ -160,7 +168,7 @@ def handle(client, request, *, native=False):
     elif method == "tools/call":
         try:
             value = invoke(client, params.get("name"), params.get("arguments", {}), native=native)
-            text = json.dumps(value, ensure_ascii=False)
+            text = value if params.get("name") == "prime" else json.dumps(value, ensure_ascii=False)
             result = {"content": [{"type": "text", "text": text}]}
         except (PortError, ValueError, TypeError) as e:
             result = {"content": [{"type": "text", "text": str(e)}], "isError": True}

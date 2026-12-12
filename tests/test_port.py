@@ -1,6 +1,7 @@
 import concurrent.futures
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from agent_port import Client, PortError, Session, TurnError
 from agent_port.dashboard import page, snapshot
+from agent_port.mcp import invoke
 from agent_port.providers import launch
 from agent_port.store import Store
 
@@ -69,6 +71,65 @@ class Integration(unittest.TestCase):
                 break
             time.sleep(0.02)
 
+    def test_prime_is_offline_and_self_contained(self):
+        skill = Path(cli("prime", "--path"))
+        self.assertTrue(skill.is_absolute())
+        self.assertTrue((skill / "agents/openai.yaml").is_file())
+        self.assertEqual(json.loads(cli("prime", "--path", "--json")), {"path": str(skill)})
+        source = (skill / "SKILL.md").read_text()
+        guide = json.loads(cli("prime", "--json"))
+        self.assertIsNone(guide["topic"])
+        self.assertEqual(guide["text"], cli("prime"))
+        self.assertTrue(guide["text"].startswith("# "))
+        self.assertLess(len(guide["text"]), 2600)
+        self.assertNotIn("references/", guide["text"])
+        refs = skill / "references"
+        self.assertCountEqual(guide["topics"], [p.stem for p in refs.glob("*.md")])
+        for topic in guide["topics"]:
+            self.assertIn(f"(references/{topic}.md)", source)
+            self.assertIn(f"agp prime {topic}`", guide["text"])
+            page = json.loads(cli("prime", topic, "--json"))
+            self.assertEqual(page["topic"], topic)
+            self.assertEqual(page["text"], (refs / f"{topic}.md").read_text().strip())
+        cli("prime", "../SKILL", code=2)
+        cli("prime", "--path", "commands", code=2)
+        self.assertFalse(self.home.exists())
+
+    def test_prime_in_scoped_mcp_without_daemon(self):
+        def call(topic=None):
+            args = {} if topic is None else {"topic": topic}
+            params = {"name": "prime", "arguments": args}
+            return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+
+        with patch.dict(os.environ, AGP_PARENT="unavailable"):
+            requests = [call(), call("commands"), call("../SKILL")]
+            replies = cli("mcp", stdin="\n".join(requests)).splitlines()
+        guide, commands, rejected = [json.loads(r)["result"] for r in replies]
+        self.assertIn('prime(topic="commands")', guide["content"][0]["text"])
+        self.assertEqual(commands["content"][0]["text"], cli("prime", "commands"))
+        self.assertTrue(rejected["isError"])
+        self.assertFalse(self.home.exists())
+
+    def test_prime_offline_examples(self):
+        # Exercise the actual documented examples even without an installed console script.
+        exe = self.root / "agp"
+        exe.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m agent_port "$@"\n')
+        exe.chmod(0o700)
+        docs = cli("prime", "commands")
+
+        def run_example(language, command):
+            code = docs.split(f"```{language}\n", 1)[1].split("```", 1)[0]
+            return subprocess.check_output(
+                command, input=code, cwd=self.project, text=True, timeout=30
+            ).splitlines()
+
+        lines = run_example("sh", ["sh"])
+        self.assertEqual(lines[:2], ["baseline", "revision"])
+        original = json.loads(lines[2])
+        self.assertEqual((original["turn"], original["answer"]), (1, "baseline"))
+        self.assertEqual(run_example("python", [sys.executable]), ["api + tests"])
+        self.assertEqual(self.client.list(), [])
+
     def test_cli_detach_restart_and_replay(self):
         sid = cli("new", "echo", "-n", "alpha", "-C", str(self.project))
         self.assertEqual(cli("send", sid, "-", "-w", stdin="hello\nworld"), "hello\nworld")
@@ -115,6 +176,18 @@ class Integration(unittest.TestCase):
         b.send("second")
         self.assertEqual(a.wait(), "first")
         self.assertEqual(b.wait(), "second")
+
+    def test_wait_deadline_cli_and_mcp(self):
+        worker = Session.create("claude", prompt="sleep")
+        wait = ["wait", worker.id, "--turn", "1", "--timeout", "0", "--json"]
+        self.assertIn("still running", json.loads(cli(*wait, code=124))["error"])
+        args = {"session": worker.id, "turn": 1, "timeout": 0}
+        poll = invoke(self.client, "wait", args)
+        self.assertEqual(poll["status"], "running")
+        self.assertNotIn("prompt", poll)
+        worker.interrupt()
+        self.assertEqual(json.loads(cli(*wait, code=1))["status"], "interrupted")
+        self.assertEqual(invoke(self.client, "wait", args)["status"], "interrupted")
 
     def test_recursive_scope_and_limits(self):
         parent = Session.create("echo", cwd=self.project)
@@ -197,7 +270,21 @@ class Integration(unittest.TestCase):
             replies = cli("mcp", stdin="\n".join(lines)).splitlines()
         answers = [json.loads(r)["result"] for r in replies]
         self.assertIn("tools", answers[0]["capabilities"])
-        self.assertEqual(len(answers[1]["tools"]), 9)
+        self.assertCountEqual(
+            [tool["name"] for tool in answers[1]["tools"]],
+            [
+                "prime",
+                "new",
+                "list",
+                "show",
+                "send",
+                "wait",
+                "events",
+                "diff",
+                "interrupt",
+                "close",
+            ],
+        )
         self.assertEqual(json.loads(answers[2]["content"][0]["text"])["parent"], parent.id)
         self.assertEqual(json.loads(answers[3]["content"][0]["text"])["answer"], "job")
         self.assertEqual(len(json.loads(answers[4]["content"][0]["text"])), 1)

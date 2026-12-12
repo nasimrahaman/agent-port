@@ -1,0 +1,27 @@
+# Diagnose before retrying
+
+## A worker went quiet
+
+1. Recover the exact ID and turn from the dispatch response. If the response was lost, check `agp ls --json`, `agp show ID --json` and recent prompts in `agp logs ID --limit 8 --json` before resubmitting. A client disconnect or transport error can leave a successful dispatch running.
+2. Use `agp wait ID --turn N --timeout 15 --json`. Exit 124 means the wait expired. Repeat the same wait. MCP returns `status=running` on a short poll. A running session rejects a second prompt.
+3. Check for new events with `agp logs ID --after LAST_SEQ --limit 8 --json`. Compare with the last known progress, expected task duration, changed files and active children. A quiet tool call or a buffered transcript can be healthy. The session's `updated` field alone cannot show a stall.
+4. If the job exceeds its agreed budget or clearly cannot progress, check that you control it and that the same turn is still active. `agp interrupt ID` targets whichever turn is running at that moment. Add `--tree` only when cancellation includes descendants. Collect the pinned outcome and inspect partial edits before giving a narrower recovery prompt.
+
+## A turn failed
+
+| Symptom | Action |
+| --- | --- |
+| Missing executable or directory | Verify the session's actual `cwd`, provider installation and daemon startup PATH. Check the provider CLI's own login in that environment. Keep credentials out of prompts and logs. |
+| Tool denied | Read recent `denied` events. Use permitted tools or report the blocked action. Headless provider permissions may differ from the interactive client. |
+| Provider rejected resume | Check native history and provider configuration. Preserve existing work. If the history is unavailable, create a new conversation with a concise verified handoff. |
+| Unexpectedly empty diff | Check the worker's `cwd`, untracked files, committed changes and baseline. A fresh worktree excludes the caller's dirty files. |
+| Limit reached | Check `agp status --json`. Wait for jobs to finish, reuse a worker, or close finished children. Excess requests are rejected immediately. Defaults allow 3 delegation levels, 8 open children per parent and 16 concurrent turns, including supervisors. These limits leave total spend uncapped. |
+| Cannot see a session | Check the port, stable ID, parent scope and whether the name was released. Injected tools see descendants only. Keep the assigned scope. |
+| Cannot close | Finish active turns and close open descendants from the leaves up. |
+
+## Native sessions and daemon recovery
+
+- For missing native sessions, check host, OS account, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` at daemon startup. Try `agp discover --all --json` for saved history. Open or unverifiable owners block adoption. Wait for release.
+- An empty native page can indicate buffered output or missing history. Use the returned byte cursor to continue. If a transcript was truncated, inspect a fresh tail without a cursor.
+- The daemon uses a private, user-owned `AGP_HOME` (default `~/.agent-port`, mode 0700). Check `agp status` and the private `daemon.log`. Most operator commands auto-start the daemon. A restart marks unfinished turns interrupted. Check for orphaned provider processes and partial work after a crash.
+- `agp stop` interrupts all managed work on that port. Coordinate a restart with the operator if a startup environment change requires one. Keep logs, prompts and snapshots private.

@@ -50,6 +50,35 @@ A session has a stable ID, an optional name, a workspace, and numbered turns.
 the provider conversation. Only one turn can run per session. Different
 sessions run concurrently.
 
+## Give an agent the operating guide
+
+Tell a new supervisor to **run `agp prime` before using agent-port**. It prints
+a compact guide you can also include in a startup prompt. An MCP-only agent
+can call `prime()`. Both read the [bundled skill](src/agent_port/skills/agent-port/SKILL.md)
+locally without starting the daemon, reading sessions or invoking a provider.
+
+```sh
+agp prime
+agp prime orchestration-patterns
+agp prime --json                  # text, current topic and available topics
+agp prime --path                  # absolute directory containing SKILL.md
+```
+
+Ask for more detail with `agp prime TOPIC` or MCP `prime(topic="TOPIC")`.
+
+| Topic | What it covers |
+| --- | --- |
+| [commands](src/agent_port/skills/agent-port/references/commands.md) | CLI and MCP equivalents, runnable offline examples and Python |
+| [session-lifecycle](src/agent_port/skills/agent-port/references/session-lifecycle.md) | When to reuse, adopt, observe or close a session |
+| [orchestration-patterns](src/agent_port/skills/agent-port/references/orchestration-patterns.md) | Parallel worktrees, bounded delegation and independent verification |
+| [output-schemas](src/agent_port/skills/agent-port/references/output-schemas.md) | JSON records, pagination and exit codes |
+| [troubleshooting](src/agent_port/skills/agent-port/references/troubleshooting.md) | Timeouts, interrupted work, limits and recovery |
+
+This checkout links the same skill under `.agents/skills/agent-port` and
+`.claude/skills/agent-port`. To use it in another project, copy the directory
+printed by `agp prime --path` into that project's skills directory as
+`agent-port`. The CLI and MCP guide work without installing a skill.
+
 ## Pick up a session from Claude Code or Codex
 
 You can start agents as usual in their own terminals. On the same host and
@@ -185,6 +214,7 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 
 | MCP tool | Purpose |
 | --- | --- |
+| `prime` | Read the agent guide as Markdown. Pass a `topic` for one reference. |
 | `new` | Choose `provider` and optionally `prompt`, `name`, `model`, `worktree`. Standalone clients can pass an absolute `cwd`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
 | `send` | Submit a `prompt` to a `session`. Save the returned `turn`. |

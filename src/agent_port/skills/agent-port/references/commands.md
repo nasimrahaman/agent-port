@@ -1,0 +1,62 @@
+# Command reference
+
+Use the CLI from a trusted project, the injected MCP tools inside a managed agent, or Python for scripted supervision. With the CLI, put flags after the subcommand. Use `agp COMMAND --help` for full syntax.
+
+## Offline round trip
+
+With `agp` on PATH, this creates one managed session in the current port. The local echo provider returns the prompt unchanged. The last wait retrieves the earlier answer.
+
+```sh
+set -eu
+id=$(agp new echo -p 'baseline')
+agp wait "$id" --turn 1 --timeout 15
+agp send "$id" 'revision' --wait --timeout 15
+agp wait "$id" --turn 1 --json
+agp close "$id"
+```
+
+## Managed operations
+
+| CLI | MCP equivalent | Use |
+| --- | --- | --- |
+| `agp ls --json` | `list()` | Find open managed sessions, including finished turns. |
+| `agp show ID --json` | `show(session=ID)` | Check parent, workspace and latest turn. |
+| `agp new codex --worktree -p "task" --json` | `new(provider="codex", worktree=true, prompt="task")` | Create and start. Omit the prompt to create an idle session. |
+| `agp send ID "task" --json` | `send(session=ID, prompt="task")` | Continue an existing conversation. |
+| `agp wait ID --turn 2 -t 15 --json` | `wait(session=ID, turn=2, timeout=15)` | Retrieve that turn. Repeat MCP waits while running. |
+| `agp logs ID --after 0 --limit 8 --json` | `events(session=ID, after=0, limit=8)` | Read forward from a sequence number. Only CLI logs default to the tail. |
+| `agp diff ID` | `diff(session=ID)` | Read Git status and tracked edits. |
+| `agp interrupt ID` | `interrupt(session=ID)` | Cancel the current turn. Add `--tree` or `tree=true` to include descendants. |
+| `agp close ID` | `close(session=ID)` | Archive a stopped session after closing children. |
+| `agp prime commands` | `prime(topic="commands")` | Read this reference. Omit the topic for the short guide. |
+
+MCP examples use named arguments. Send a JSON object such as `{"session":"abc123def456","turn":2,"timeout":15}` to the corresponding tool.
+
+- For `new`, choose `codex`, `claude`, or `echo`. Optional flags include `-n NAME`, `-m MODEL` and operator-only `-C DIR`. MCP uses `name`, `model` and absolute `cwd`. Children inherit their parent's workspace.
+- Read a multiline prompt with `agp new claude -p -` or `agp send ID -` from stdin. Prompts must contain non-whitespace text and fit in 250,000 characters.
+- Use `--wait` on managed `new` or `send` to print the answer, or the turn record with `--json`. For long jobs, dispatch with `--json` first and save the returned ID and turn before calling `wait`. A timeout alone gives no structured session ID.
+- `agp attach ID --after SEQ --json` follows events across turns. Ctrl-C detaches. Prefer bounded reads in automation.
+- `agp ls --all` includes archives and, for operators, open native sessions. MCP `list(all=true)` includes managed archives only. Native discovery and adoption are covered in the lifecycle reference.
+
+## Python
+
+Use the same environment as the CLI. This example starts both children before collecting either result.
+
+```python
+from agent_port import Session
+
+lead = Session.create("echo")
+children = [lead.spawn("echo", prompt=label) for label in ("api", "tests")]
+answers = [child.wait(turn=1, timeout=15) for child in children]
+turn = lead.send(" + ".join(answers))
+print(lead.wait(turn=turn, timeout=15))
+for child in children:
+    child.close()
+lead.close()
+```
+
+Reconnect with `Session(id_or_name)`. A handle remembers its last submitted turn. A fresh handle defaults to the latest. `Session.wait` returns the answer or raises `TimeoutError` or `agent_port.TurnError` (see `exc.turn`). Use `Client().wait(id, turn=number, timeout=60)` for a full turn record including failures.
+
+## Operator commands
+
+Most CLI requests start the local daemon as needed. `agp status --json` checks an existing daemon. `agp start` starts it explicitly. `agp stop` interrupts all active managed turns. `agp mcp` serves stdio tools. `agp dashboard` prints a private loopback URL. Treat dashboard snapshots, journals and transcripts as sensitive.
