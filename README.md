@@ -10,12 +10,14 @@ interfaces. The core has no runtime dependencies outside Python.
 ## Try it in a minute
 
 Use Python 3.10+ on a POSIX host with named pipes, file locks, and process groups.
-Development and testing have been on Linux. From the checkout, run
+Development and testing have been on Linux. Install from PyPI in a virtual
+environment and try the offline provider.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -e .
+python -m pip install agent-port
+agp prime
 
 agp new echo -n scout -p "hello from another process"
 agp wait scout
@@ -26,7 +28,8 @@ agp close scout
 
 The first session starts the daemon. The built-in `echo` provider returns its input
 locally so you can test the whole path without signing in or spending tokens.
-Run `python examples/supervise.py` for an offline parent and two children.
+From a source checkout, run `python examples/supervise.py` for an offline
+parent and two children.
 
 For real work, install the provider CLI on your PATH, authenticate through that
 CLI, and use a project you trust. If you changed your environment after starting
@@ -54,7 +57,7 @@ sessions run concurrently.
 
 Tell a new supervisor to **run `agp prime` before using agent-port**. It prints
 a compact guide you can also include in a startup prompt. An MCP-only agent
-can call `prime()`. Both read the [bundled skill](src/agent_port/skills/agent-port/SKILL.md)
+can call `prime()`. Both read the [bundled skill](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/SKILL.md)
 locally without starting the daemon, reading sessions or invoking a provider.
 
 ```sh
@@ -68,11 +71,11 @@ Ask for more detail with `agp prime TOPIC` or MCP `prime(topic="TOPIC")`.
 
 | Topic | What it covers |
 | --- | --- |
-| [commands](src/agent_port/skills/agent-port/references/commands.md) | CLI and MCP equivalents, runnable offline examples and Python |
-| [session-lifecycle](src/agent_port/skills/agent-port/references/session-lifecycle.md) | When to reuse, adopt, observe or close a session |
-| [orchestration-patterns](src/agent_port/skills/agent-port/references/orchestration-patterns.md) | Parallel worktrees, bounded delegation and independent verification |
-| [output-schemas](src/agent_port/skills/agent-port/references/output-schemas.md) | JSON records, pagination and exit codes |
-| [troubleshooting](src/agent_port/skills/agent-port/references/troubleshooting.md) | Timeouts, interrupted work, limits and recovery |
+| [commands](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/commands.md) | CLI and MCP equivalents, runnable offline examples and Python |
+| [session-lifecycle](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/session-lifecycle.md) | When to reuse, adopt, observe or close a session |
+| [orchestration-patterns](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/orchestration-patterns.md) | Parallel worktrees, bounded delegation and independent verification |
+| [output-schemas](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/output-schemas.md) | JSON records, pagination and exit codes |
+| [troubleshooting](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/troubleshooting.md) | Timeouts, interrupted work, limits and recovery |
 
 This checkout links the same skill under `.agents/skills/agent-port` and
 `.claude/skills/agent-port`. To use it in another project, copy the directory
@@ -140,7 +143,7 @@ For an open thread on the local [Codex app-server](https://learn.chatgpt.com/doc
 install the optional WebSocket client in the daemon's environment.
 
 ```sh
-python -m pip install -e '.[live]'
+python -m pip install 'agent-port[live]'
 agp send "$ref" "Focus on the failing test"
 agp interrupt "$ref"
 ```
@@ -341,6 +344,8 @@ killed, check for orphan processes before resuming. On restart, unfinished
 turns become interrupted.
 
 ## Development
+
+From a source checkout, install in editable mode and run the offline suite.
 
 ```sh
 python -m pip install -e .

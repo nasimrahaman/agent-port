@@ -1,0 +1,2 @@
+include examples/supervise.py
+include tests/provider_fixture.py tests/live_delegation.py
