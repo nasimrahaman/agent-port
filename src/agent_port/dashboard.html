@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-port · Sessions</title>
+<style>
+:root { color-scheme:dark; --bg:#111415; --muted:#99a5a7; --line:#2b3032; --mint:#8be4c0; --ice:#98caff;
+  --mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace }
+* { box-sizing:border-box }
+body { margin:0; color:#e4ebed; background:var(--bg); font:14px/1.5 system-ui,sans-serif }
+header,section,summary,.line { display:flex; align-items:center; gap:12px }
+header { height:64px; padding:0 24px; border-bottom:1px solid var(--line); font:600 19px var(--mono); letter-spacing:-.7px }
+header span { margin-left:auto; letter-spacing:0; color:var(--mint); font:13px var(--mono) }
+main { height:calc(100dvh - 64px); display:grid; grid-template-columns:310px minmax(0,1fr) }
+nav { overflow:auto; background:#161a1b; border-right:1px solid var(--line); padding:22px 12px }
+section { justify-content:space-between; padding:0 10px 14px }
+label,small,summary { font:12px var(--mono); color:var(--muted) }
+input { accent-color:var(--mint); vertical-align:middle }
+button { width:100%; display:block; font:inherit; text-align:left; color:inherit; border:0; border-radius:7px; background:none; cursor:pointer; padding:11px 12px; margin:3px 0 }
+button:hover { background:#202728 }
+button[aria-current=true] { background:#263c35; color:var(--mint) }
+button small { padding-left:19px }
+.line { gap:10px; white-space:nowrap; overflow:hidden; font-weight:550 }
+.line span { overflow:hidden; text-overflow:ellipsis }
+i { background:var(--muted); width:8px; height:8px; border-radius:50%; flex:none }
+.running { color:#f6cb83 } .completed { color:var(--mint) } .failed,.interrupted,.denied { color:#ff998b }
+i { background:currentColor }
+article { overflow:auto; padding:0 clamp(20px,4vw,70px) 28px }
+#detail { position:sticky; top:0; background:var(--bg); padding:26px 0 20px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+h1 { margin:0 0 7px; font-size:23px; letter-spacing:-.5px }
+#meta, #path { font:13px/1.7 var(--mono); color:var(--muted) }
+#journal { max-width:1100px }
+.entry { display:grid; grid-template-columns:78px 105px 1fr; gap:8px; padding:13px 0; border-bottom:1px solid #222728; color:var(--muted); font:13px/1.65 var(--mono) }
+pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; color:#c7cfd2; font:inherit }
+.message pre,.prompt pre { color:#ebf0f3; font:15px/1.65 system-ui,sans-serif }
+.prompt b { color:var(--ice) } .message b { color:var(--mint) }
+b { font-weight:500 } .entry time { font-size:12px }
+@media(max-width:740px) {
+ main { display:block; height:auto } nav { max-height:34vh; border-bottom:1px solid var(--line) }
+ article { overflow:visible } .entry { grid-template-columns:74px 1fr; gap:3px } pre { grid-column:1/-1 }
+ header { padding:0 16px }
+}
+</style>
+</head>
+<body>
+<header>
+<svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="#8be4c0" stroke-width="2">
+<path d="M5 7v12m0-7h9q6 0 6 6"/><circle cx="5" cy="5" r="3"/><circle cx="5" cy="21" r="3"/><circle cx="20" cy="21" r="3"/>
+</svg>agent-port<span id="mode"></span>
+</header>
+<main>
+<nav><section><strong id="count">Sessions</strong><label><input id="archived" type="checkbox"> Closed</label></section><div id="tree"></div></nav>
+<article>
+<div id="detail"><h1 id="title">Sessions</h1><div id="meta"></div><div id="path"></div></div>
+<div id="journal"></div>
+</article>
+</main>
+<script>
+const data=/*DATA*/null;
+const el=id=>document.getElementById(id);
+function node(tag,text,cls="") {
+  const x=document.createElement(tag); x.className=cls; x.textContent=text; return x;
+}
+let selected, generation=0, previous="";
+async function get(path) {
+  const res=await fetch(path,{cache:"no-store"});
+  if(!res.ok) throw Error(res.status);
+  return res.json();
+}
+async function refresh() {
+  const ticket=++generation;
+  try {
+    const rows=data?data.sessions:await get("sessions");
+    if(ticket!==generation) return;
+    const visible=rows.filter(s=>el("archived").checked||!s.closed);
+    const current=visible.find(s=>s.id===selected)||visible.find(s=>s.status==="running")||visible.at(-1);
+    selected=current?.id;
+    const events=current?(data?data.events[selected]:await get("events/"+selected)):[];
+    if(ticket!==generation) return;
+    el("mode").textContent=data?"Snapshot":"● Live";
+    el("count").textContent="Sessions · "+visible.length;
+    const key=JSON.stringify([visible,selected,events.at(-1)?.seq]);
+    if(key===previous) return;
+    previous=key;
+    el("tree").replaceChildren();
+    function branch(parent,depth) {
+      for(const row of visible.filter(s=>s.parent===parent)) {
+        const btn=node("button","");
+        btn.style.paddingLeft=12+depth*16+"px";
+        btn.setAttribute("aria-current",row.id===selected);
+        btn.onclick=()=>{selected=row.id; refresh()};
+        const line=node("div","","line");
+        line.append(node("i","",row.status),node("span",row.name||row.id));
+        btn.append(line,node("small",row.provider+" · "+row.status+" · "+row.turn));
+        el("tree").append(btn);
+        branch(row.id,depth+1);
+      }
+    }
+    const ids=new Set(visible.map(s=>s.id));
+    for(const s of visible) if(!ids.has(s.parent)) s.parent=null;
+    branch(null,0);
+    el("title").textContent=current?.name||selected||"No open sessions";
+    el("meta").textContent=current?[current.provider,current.model,current.status,"turn "+current.turn,selected].filter(Boolean).join("  /  "):"Start one with agp new codex";
+    el("path").textContent=current?.cwd||"";
+    const journal=el("journal");
+    journal.replaceChildren();
+    for(const event of events) {
+      const row=node("div","","entry "+event.kind);
+      row.append(node("time",new Date(event.at*1000).toLocaleTimeString("en-GB")),
+        node("b",event.kind,event.kind),node("pre",event.text));
+      journal.append(row);
+    }
+    if(current) journal.append(node("small","Showing up to 100 recent events"));
+  } catch(e) { el("mode").textContent="Disconnected" }
+}
+el("archived").onchange=refresh;
+refresh();
+if(!data) setInterval(refresh,2000);
+</script>
+</body>
+</html>

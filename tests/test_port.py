@@ -1,0 +1,302 @@
+import concurrent.futures
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from agent_port import Client, PortError, Session, TurnError
+from agent_port.dashboard import page, snapshot
+from agent_port.store import Store
+
+
+def cli(*args, stdin="", code=0):
+    p = subprocess.run(
+        [sys.executable, "-m", "agent_port", *args],
+        input=stdin,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    if p.returncode != code:
+        raise AssertionError((p.returncode, p.stdout, p.stderr))
+    return p.stdout.strip()
+
+
+class Integration(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "port"
+        self.project = self.root / "a repo"
+        self.project.mkdir()
+        for name in ("claude", "codex"):
+            exe = self.root / name
+            shutil.copyfile(Path(__file__).with_name("provider_fixture.py"), exe)
+            exe.chmod(0o700)
+        env = patch.dict(
+            os.environ,
+            {
+                "AGP_HOME": str(self.home),
+                "AGP_PARENT": "",
+                "AGP_MAX_CHILDREN": "3",
+                "AGP_MAX_DEPTH": "2",
+                "AGP_MAX_JOBS": "8",
+                "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+            },
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.stop)
+        self.client = Client()
+
+    def stop(self):
+        try:
+            Client(autostart=False).call("stop")
+        except PortError:
+            return
+        for _ in range(100):
+            if not (self.home / "requests").exists():
+                break
+            time.sleep(0.02)
+
+    def test_cli_detach_restart_and_replay(self):
+        sid = cli("new", "echo", "-n", "alpha", "-C", str(self.project))
+        self.assertEqual(cli("send", sid, "-", "-w", stdin="hello\nworld"), "hello\nworld")
+        self.stop()
+        row = json.loads(cli("show", "alpha", "--json"))
+        self.assertEqual(row["id"], sid)
+        self.assertEqual(row["cwd"], str(self.project))
+        self.assertEqual(cli("wait", "alpha"), "hello\nworld")
+        events = json.loads(cli("logs", "alpha", "--json", "--after", "1"))
+        self.assertEqual([x["kind"] for x in events], ["prompt", "message", "completed"])
+        cli("close", sid)
+        self.assertIn("closed", cli("attach", sid))
+        self.assertEqual(self.client.list(), [])
+        self.assertEqual(len(self.client.list(all=True)), 1)
+        self.assertNotEqual(cli("new", "echo", "-n", "alpha"), sid)
+
+    def test_native_resume(self):
+        for provider in ("codex", "claude"):
+            with self.subTest(provider=provider):
+                session = Session.create(provider, model="model-1", prompt="one")
+                self.assertEqual(session.wait(timeout=5), "first:one")
+                self.assertEqual(session.info()["native_id"], provider + "-thread")
+                self.stop()
+                session.send("two")
+                self.assertEqual(session.wait(timeout=5), "resumed:two")
+                kinds = [event["kind"] for event in session.events()]
+                self.assertIn("tool", kinds)
+                if provider == "codex":
+                    self.assertIn("denied", kinds)
+                self.assertEqual(session.wait(turn=1), "first:one")
+                session.send("fail")
+                with self.assertRaisesRegex(TurnError, "quota exceeded"):
+                    session.wait(timeout=5)
+
+    def test_provider_handshake_failure(self):
+        for prompt in ("eof", "malformed"):
+            with self.assertRaises(TurnError):
+                Session.create("claude", prompt=prompt).wait(timeout=5)
+
+    def test_wait_pins_turn(self):
+        a = Session.create("echo", prompt="first")
+        b = Session(a.id)
+        self.assertEqual(b.wait(), "first")
+        b.send("second")
+        self.assertEqual(a.wait(), "first")
+        self.assertEqual(b.wait(), "second")
+
+    def test_recursive_scope_and_limits(self):
+        parent = Session.create("echo", cwd=self.project)
+        other = Session.create("echo")
+        child = parent.spawn("echo")
+        leaf = child.spawn("echo", prompt="deep")
+        self.assertEqual(leaf.wait(), "deep")
+        self.assertEqual(leaf.info()["cwd"], str(self.project))
+        self.assertEqual(leaf.info()["parent"], child.id)
+        self.assertEqual([r["id"] for r in child.client.list()], [child.id, leaf.id])
+        with self.assertRaisesRegex(PortError, "depth"):
+            leaf.spawn("echo")
+        with self.assertRaisesRegex(PortError, "descendants"):
+            Session(other.id, client=child.client)
+        with self.assertRaisesRegex(PortError, "inherit"):
+            parent.spawn("echo", cwd="/")
+        with self.assertRaises(PortError):
+            parent.close()
+        parent.spawn("echo")
+        parent.spawn("echo")
+        with self.assertRaisesRegex(PortError, "limit"):
+            parent.spawn("echo")
+        leaf.close()
+        child.close()
+        parent.spawn("echo")
+
+    def test_interrupt_and_reattach(self):
+        parent = Session.create("codex", prompt="sleep")
+        child = parent.spawn("claude", prompt="sleep")
+        for s in (parent, child):
+            with self.assertRaises(TimeoutError):
+                s.wait(timeout=0.1)
+            with self.assertRaisesRegex(PortError, "already running"):
+                s.send("racing turn")
+            with self.assertRaises(PortError):
+                s.close()
+        parent.interrupt(tree=True)
+        for s in (parent, child):
+            with self.assertRaisesRegex(TurnError, "interrupted"):
+                s.wait(timeout=5)
+            s.send("go")
+            self.assertEqual(s.wait(timeout=5), "resumed:go")
+
+    def test_concurrent_clients_and_large_prompt(self):
+        def task(n):
+            text = f"{n}→" * 10000
+            s = Session.create("echo", prompt=text)
+            self.assertEqual(s.wait(timeout=5), text)
+            return s.id
+
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            ids = set(pool.map(task, range(12)))
+        self.assertEqual(len(ids), 12)
+        self.assertEqual({row["id"] for row in self.client.list()}, ids)
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+        self.assertFalse(list(self.home.glob("rpc-*")))
+
+    def test_mcp_stdio(self):
+        parent = Session.create("echo")
+        Session.create("echo", name="unrelated")
+
+        def call(tool, **args):
+            return ("tools/call", {"name": tool, "arguments": args})
+
+        msgs = [
+            ("initialize", {"protocolVersion": "2025-11-25"}),
+            ("tools/list", {}),
+            call("new", provider="echo", name="worker", prompt="job"),
+            call("wait", session="worker"),
+            call("list"),
+            call("show", session="unrelated"),
+            call("new", provider="echo", scope=None),
+            call("stop"),
+        ]
+        lines = [
+            json.dumps({"id": i, "method": name, "params": params, "jsonrpc": "2.0"})
+            for i, (name, params) in enumerate(msgs)
+        ]
+        with patch.dict(os.environ, AGP_PARENT=parent.id):
+            replies = cli("mcp", stdin="\n".join(lines)).splitlines()
+        answers = [json.loads(r)["result"] for r in replies]
+        self.assertIn("tools", answers[0]["capabilities"])
+        self.assertEqual(len(answers[1]["tools"]), 9)
+        self.assertEqual(json.loads(answers[2]["content"][0]["text"])["parent"], parent.id)
+        self.assertEqual(json.loads(answers[3]["content"][0]["text"])["answer"], "job")
+        self.assertEqual(len(json.loads(answers[4]["content"][0]["text"])), 1)
+        for result in answers[5:]:
+            self.assertTrue(result["isError"])
+
+    def test_worktree(self):
+        def git(*args):
+            subprocess.run(["git", "-C", self.project, *args], check=True, capture_output=True)
+
+        git("init")
+        (self.project / "version").write_text("one")
+        git("add", "version")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "base")
+        session = Session.create("echo", cwd=self.project, worktree=True)
+        checkout = Path(session.info()["cwd"])
+        self.assertEqual(session.info()["branch"], "agp/" + session.id)
+        (checkout / "version").write_text("two")
+        self.assertIn("+two", session.diff())
+        session.close()
+        self.assertTrue(checkout.exists())
+        self.assertEqual((self.project / "version").read_text(), "one")
+
+    def test_snapshot_escapes_markup(self):
+        session = Session.create("echo", prompt="</script><script>alert('x')</script>")
+        session.wait()
+        body = page(snapshot(self.client))
+        self.assertNotIn(b"</script><script>", body)
+        self.assertIn(session.id.encode(), body)
+
+    def test_recovery_of_unfinished_turn(self):
+        path = self.root / "state"
+        db = Store(path)
+        db.create("id", None, None, "echo", None, "/", None)
+        db.start("id", 1, "unfinished")
+        db.db.close()
+        recovered = Store(path)
+        self.assertEqual(recovered.get("id")["status"], "interrupted")
+        self.assertEqual(recovered.events("id", 0, 100)[-1]["kind"], "interrupted")
+        recovered.db.close()
+
+    def test_stop_active_then_restart(self):
+        session = Session.create("claude", prompt="sleep")
+        with self.assertRaises(TimeoutError):
+            session.wait(timeout=0.2)
+        cli("stop")
+        self.assertEqual(session.info()["status"], "interrupted")
+        session.send("restart")
+        self.assertEqual(session.wait(timeout=5), "resumed:restart")
+
+    def test_exactly_one_concurrent_sender_wins(self):
+        session = Session.create("claude")
+
+        def submit(_):
+            try:
+                return session.send("sleep")
+            except PortError:
+                return None
+
+        with concurrent.futures.ThreadPoolExecutor(5) as pool:
+            outcomes = list(pool.map(submit, range(5)))
+        self.assertEqual(outcomes.count(1), 1)
+        self.assertEqual(outcomes.count(None), 4)
+        session.interrupt()
+
+    def test_delegation_from_scoped_python(self):
+        root = Session.create("echo")
+        with patch.dict(os.environ, AGP_PARENT=root.id):
+            child = Session.create("echo")
+            grandchild = child.spawn("echo")
+            self.assertEqual(grandchild.info()["parent"], child.id)
+            with self.assertRaisesRegex(PortError, "depth"):
+                grandchild.spawn("echo")
+
+    def test_bounds_and_names(self):
+        with patch.dict(os.environ, AGP_MAX_JOBS="1", AGP_MAX_DEPTH="0"):
+            s = Session.create("claude", name="busy", prompt="sleep")
+            with self.assertRaisesRegex(PortError, "limit"):
+                Session.create("echo", prompt="rejected")
+            with self.assertRaisesRegex(PortError, "limit"):
+                s.spawn("echo")
+            with self.assertRaisesRegex(PortError, "in use"):
+                Session.create("echo", name="busy")
+            with self.assertRaisesRegex(PortError, "nonempty"):
+                Session.create("echo", prompt="  ")
+            self.assertEqual(len(self.client.list()), 1)
+            s.interrupt()
+
+    def test_active_session_can_be_followed_and_closed(self):
+        s = Session.create("echo")
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            future = pool.submit(list, s.events(follow=True))
+            s.send("one")
+            s.wait(timeout=2)
+            s.close()
+            events = future.result(5)
+        self.assertEqual(
+            [e["kind"] for e in events], ["created", "prompt", "message", "completed", "closed"]
+        )
+
+    def test_codex_events_before_acknowledgement(self):
+        session = Session.create("codex", prompt="early")
+        self.assertEqual(session.wait(timeout=3), "first:early")

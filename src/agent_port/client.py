@@ -1,0 +1,113 @@
+"""Synchronous SDK. Sending a turn never waits for the model."""
+
+import os
+import time
+from pathlib import Path
+
+from .common import LONG_POLL, PortError, TurnError
+from .transport import request
+
+
+class Client:
+    def __init__(self, *, parent=None, autostart=True):
+        self.parent = parent or os.getenv("AGP_PARENT") or None
+        self.autostart = autostart and not self.parent
+
+    def call(self, op, **args):
+        try:
+            return request({"op": op, "scope": self.parent, **args}, self.autostart)
+        except OSError as e:
+            raise PortError(f"Daemon connection failed: {e}") from e
+
+    def create(self, provider, *, name=None, cwd=None, model=None, prompt=None, worktree=False):
+        if cwd is not None or not self.parent:
+            cwd = str(Path(cwd or ".").expanduser().resolve())
+        return self.call(
+            "new",
+            provider=provider,
+            name=name,
+            cwd=cwd,
+            model=model,
+            prompt=prompt,
+            worktree=worktree,
+        )
+
+    def list(self, *, all=False):
+        return self.call("list", all=all)
+
+    def wait(self, session, turn=None, timeout=None):
+        """Return the exact turn record, including failed/interrupted outcomes."""
+        if timeout is not None and timeout < 0:
+            raise ValueError("timeout must be nonnegative")
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        while True:
+            delay = (
+                LONG_POLL
+                if deadline is None
+                else min(LONG_POLL, max(0, deadline - time.monotonic()))
+            )
+            args = {"turn": turn} if turn is not None else {}
+            result = self.call("wait", session=session, timeout=delay, **args)
+            if result["status"] != "running":
+                return result
+            session, turn = result["session"], result["turn"]
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"{session} turn {turn} is still running")
+
+
+class Session:
+    def __init__(self, ref, *, client=None):
+        self.client = client or Client()
+        self.id = self.client.call("show", session=ref)["id"]
+        self._turn = None
+
+    @classmethod
+    def create(cls, provider, *, client=None, **options):
+        client = client or Client()
+        row = client.create(provider, **options)
+        session = cls(row["id"], client=client)
+        session._turn = row["turn"] or None
+        return session
+
+    def spawn(self, provider, **options):
+        """Delegate to a child of this session, inheriting its workspace."""
+        child_client = Client(parent=self.id)
+        return Session.create(provider, client=child_client, **options)
+
+    def info(self):
+        return self.client.call("show", session=self.id)
+
+    def send(self, prompt):
+        row = self.client.call("send", session=self.id, prompt=prompt)
+        self._turn = row["turn"]
+        return self._turn
+
+    def wait(self, timeout=None, *, turn=None):
+        """Wait for this handle's last send, or the latest turn for a fresh handle."""
+        result = self.client.wait(self.id, self._turn if turn is None else turn, timeout)
+        if result["status"] != "completed":
+            raise TurnError(result)
+        return result["answer"]
+
+    def events(self, *, after=0, follow=False):
+        """Yield journal entries. With follow=True stay attached across turns until close."""
+        while True:
+            page = self.client.call(
+                "events", session=self.id, after=after, timeout=LONG_POLL if follow else 0
+            )
+            for event in page:
+                yield event
+                after = event["seq"]
+                if event["kind"] == "closed":
+                    return
+            if not page and (not follow or self.info()["closed"]):
+                return
+
+    def diff(self):
+        return self.client.call("diff", session=self.id)
+
+    def interrupt(self, *, tree=False):
+        return self.client.call("interrupt", session=self.id, tree=tree)
+
+    def close(self):
+        return self.client.call("close", session=self.id)

@@ -1,0 +1,125 @@
+"""One SQLite writer. Each state change and its event commit together."""
+
+import sqlite3
+import time
+from pathlib import Path
+
+from .common import PortError
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, name TEXT, parent TEXT REFERENCES sessions(id),
+    provider TEXT NOT NULL, model TEXT, cwd TEXT NOT NULL, branch TEXT,
+    native_id TEXT, created REAL NOT NULL, closed REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS live_names ON sessions(name) WHERE closed IS NULL;
+CREATE TABLE IF NOT EXISTS turns (
+    session TEXT REFERENCES sessions(id), turn INTEGER, prompt TEXT NOT NULL,
+    status TEXT NOT NULL, answer TEXT, error TEXT, started REAL NOT NULL, finished REAL,
+    PRIMARY KEY (session, turn)
+);
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY, session TEXT REFERENCES sessions(id), turn INTEGER,
+    at REAL NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history ON events(session, seq);
+CREATE VIEW IF NOT EXISTS overview AS
+    SELECT s.*, coalesce(t.turn, 0) AS turn,
+      CASE WHEN s.closed IS NOT NULL THEN 'closed'
+           ELSE coalesce(t.status, 'idle') END AS status,
+      coalesce(s.closed, t.finished, t.started, s.created) AS updated
+    FROM sessions s LEFT JOIN turns t ON t.session=s.id AND
+      t.turn=(SELECT max(turn) FROM turns WHERE session=s.id);
+"""
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        for row in self.db.execute(
+            "SELECT session,turn FROM turns WHERE status='running'"
+        ).fetchall():
+            self.finish(*row, "interrupted", error="Daemon restarted during turn")
+
+    def get(self, ref):
+        row = self.db.execute(
+            "SELECT * FROM overview WHERE id=? OR (name=? AND closed IS NULL)", (ref, ref)
+        ).fetchone()
+        if not row:
+            raise PortError(f"No session {ref!r}")
+        return dict(row)
+
+    def sessions(self, include_closed=False):
+        sql = "SELECT * FROM overview"
+        if not include_closed:
+            sql += " WHERE closed IS NULL"
+        return [dict(row) for row in self.db.execute(sql + " ORDER BY created")]
+
+    def log(self, sid, number, kind, text):
+        self.db.execute(
+            "INSERT INTO events(session,turn,at,kind,text) VALUES(?,?,?,?,?)",
+            (sid, number, time.time(), kind, text),
+        )
+
+    def create(self, sid, name, parent, provider, model, cwd, branch):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO sessions(id,name,parent,provider,model,cwd,branch,created) VALUES(?,?,?,?,?,?,?,?)",
+                (sid, name, parent, provider, model, str(cwd), branch, time.time()),
+            )
+            self.log(sid, 0, "created", provider)
+        return self.get(sid)
+
+    def close(self, sid):
+        with self.db:
+            self.db.execute("UPDATE sessions SET closed=? WHERE id=?", (time.time(), sid))
+            self.log(sid, 0, "closed", "")
+
+    def start(self, sid, number, prompt):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO turns(session,turn,prompt,status,started) VALUES(?,?,?,'running',?)",
+                (sid, number, prompt, time.time()),
+            )
+            self.log(sid, number, "prompt", prompt)
+
+    def emit(self, sid, number, kind, text):
+        with self.db:
+            if kind == "native":
+                self.db.execute("UPDATE sessions SET native_id=? WHERE id=?", (text, sid))
+            self.log(sid, number, kind, text)
+
+    def finish(self, sid, number, status, answer=None, error=None):
+        with self.db:
+            self.db.execute(
+                "UPDATE turns SET status=?, answer=?, error=?, finished=? WHERE session=? AND turn=?",
+                (status, answer, error, time.time(), sid, number),
+            )
+            self.log(sid, number, status, error or "")
+
+    def turn(self, sid, number):
+        row = self.db.execute(
+            "SELECT * FROM turns WHERE session=? AND turn=?", (sid, number)
+        ).fetchone()
+        if not row:
+            raise PortError(f"No turn {number} in {sid}")
+        return dict(row)
+
+    def events(self, sid, after, limit, tail=False):
+        order = "DESC" if tail else "ASC"
+        rows = self.db.execute(
+            f"SELECT * FROM events WHERE session=? AND seq>? ORDER BY seq {order} LIMIT ?",
+            (sid, after, limit),
+        )
+        result = []
+        size = 0
+        for row in rows:
+            size += len(row["text"])
+            if result and size > 1_000_000:
+                break
+            result.append(dict(row))
+        return result[::-1] if tail else result

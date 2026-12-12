@@ -1,0 +1,169 @@
+"""Small stdio MCP tools server shared by external and nested supervisors."""
+
+import argparse
+import json
+import os
+import sys
+
+from .client import Client
+from .common import LONG_POLL, PROVIDERS, PortError
+
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+TEXT = {"type": "string"}
+BOOL = {"type": "boolean"}
+NUMBER = {"type": "integer", "minimum": 0}
+SESSION = {"type": "string", "description": "Session ID or name"}
+TOOLS = {
+    "new": (
+        "Start a child session. Supply prompt to begin immediately. Returns session ID and turn.",
+        ["provider"],
+        {
+            "provider": {"type": "string", "enum": list(PROVIDERS)},
+            "prompt": TEXT,
+            "name": TEXT,
+            "model": TEXT,
+            "worktree": BOOL,
+        },
+    ),
+    "list": (
+        "List visible sessions, including their parent IDs and turn numbers.",
+        [],
+        {"all": BOOL},
+    ),
+    "show": ("Inspect session state and working directory.", ["session"], {"session": SESSION}),
+    "send": (
+        "Start a new turn in an idle session. Use wait to collect the answer.",
+        ["session", "prompt"],
+        {"session": SESSION, "prompt": TEXT},
+    ),
+    "wait": (
+        "Read the answer or running status. Poll again if running. Pin turn for stable results.",
+        ["session"],
+        {
+            "session": SESSION,
+            "turn": NUMBER,
+            "timeout": {**NUMBER, "maximum": LONG_POLL, "default": LONG_POLL},
+        },
+    ),
+    "events": (
+        "Read activity after a seq cursor. Advance after to the last seq returned.",
+        ["session"],
+        {"session": SESSION, "after": NUMBER, "limit": {**NUMBER, "minimum": 1, "maximum": 500}},
+    ),
+    "diff": (
+        "Read Git status and tracked changes against HEAD.",
+        ["session"],
+        {"session": SESSION},
+    ),
+    "interrupt": (
+        "Stop the active turn, optionally including descendants. The session can resume.",
+        ["session"],
+        {"session": SESSION, "tree": BOOL},
+    ),
+    "close": (
+        "Archive a stopped session after closing its children. Retains files and history.",
+        ["session"],
+        {"session": SESSION},
+    ),
+}
+
+
+def catalog(client):
+    result = []
+    for name, (description, required, fields) in TOOLS.items():
+        if name == "new" and not client.parent:
+            fields = {
+                **fields,
+                "cwd": {"type": "string", "description": "Absolute project directory"},
+            }
+        result.append(
+            {
+                "name": name,
+                "description": description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": fields,
+                    "required": required,
+                    "additionalProperties": False,
+                },
+            }
+        )
+    return result
+
+
+def invoke(client, name, args):
+    schema = next((tool["inputSchema"] for tool in catalog(client) if tool["name"] == name), None)
+    if not schema or not isinstance(args, dict) or set(schema["required"]) - args.keys():
+        raise PortError("Unknown tool or missing arguments")
+    types = {"string": str, "integer": int, "boolean": bool}
+    for key, value in args.items():
+        prop = schema["properties"].get(key)
+        if not prop or type(value) is not types[prop["type"]]:
+            raise PortError(f"Invalid argument: {key}")
+    if name == "new":
+        return client.create(**args)
+    if name == "wait":
+        record = client.call(name, **{"timeout": LONG_POLL, **args})
+        record.pop("prompt", None)
+        return record
+    return client.call(name, **args)
+
+
+def handle(client, request):
+    method = request.get("method")
+    params = request.get("params") or {}
+    reply = {"jsonrpc": "2.0", "id": request.get("id")}
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        result = {
+            "protocolVersion": version if version in VERSIONS else VERSIONS[0],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "agent-port", "version": "0.1.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": catalog(client)}
+    elif method == "tools/call":
+        try:
+            value = invoke(client, params.get("name"), params.get("arguments", {}))
+            text = json.dumps(value, ensure_ascii=False)
+            result = {"content": [{"type": "text", "text": text}]}
+        except (PortError, ValueError, TypeError) as e:
+            result = {"content": [{"type": "text", "text": str(e)}], "isError": True}
+    else:
+        return {**reply, "error": {"code": -32601, "message": "Method not found"}}
+    return {**reply, "result": result}
+
+
+def serve(client):
+    for line in sys.stdin.buffer:
+        try:
+            msg = json.loads(line)
+            if not isinstance(msg, dict) or not isinstance(msg.get("params", {}), dict):
+                reply = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Invalid request"},
+                }
+            elif "id" not in msg:
+                continue
+            else:
+                reply = handle(client, msg)
+        except ValueError:
+            reply = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error"},
+            }
+        print(json.dumps(reply), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--home", required=True)
+    parser.add_argument("--parent", required=True)
+    args = parser.parse_args()
+    os.environ["AGP_HOME"] = args.home
+    os.environ["AGP_PARENT"] = args.parent
+    serve(Client())

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-port"
+version = "0.1.0"
+description = "Persistent local coding-agent sessions for humans and other agents"
+readme = "README.md"
+requires-python = ">=3.10"
+classifiers = ["Operating System :: POSIX", "Programming Language :: Python :: 3"]
+dependencies = []
+
+[project.scripts]
+agp = "agent_port.cli:main"
+
+[project.urls]
+Repository = "https://github.com/nasimrahaman/agent-port"
+
+[tool.setuptools.package-data]
+agent_port = ["*.html"]
+
+[tool.ruff]
+line-length = 100
