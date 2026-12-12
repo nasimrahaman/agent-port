@@ -11,8 +11,9 @@ import secrets
 import signal
 from pathlib import Path
 
-from . import providers, transport
+from . import native, providers, transport
 from .common import LONG_POLL, PROVIDERS, PortError, ensure_home, frame
+from .control import control
 from .store import Store
 
 
@@ -86,6 +87,10 @@ class Port:
     def record(self, sid, number, kind, text):
         if not isinstance(text, str) or len(text) > 500000:
             raise PortError("Invalid or oversized provider output")
+        if kind == "native":
+            previous = self.store.get(sid)["native_id"]
+            if previous and previous != text:
+                raise PortError("Provider returned a different session ID on resume")
         self.store.emit(sid, number, kind, text)
         self.notify()
 
@@ -114,6 +119,10 @@ class Port:
             raise PortError("Turn already running. Wait or interrupt first.")
         if len(self.tasks) + self.reserved >= self.jobs:
             raise PortError("Concurrent turn limit reached")
+        if session["native_id"] and self.store.adopted(sid):
+            item = native.resolve(session["provider"] + ":" + session["native_id"])
+            if item.status != "saved" or item.cwd != session["cwd"]:
+                raise PortError("Native session is open, unverifiable or has changed workspace")
         self.store.start(sid, number, prompt)
         task = asyncio.create_task(self.drive(session, number, prompt))
         self.tasks[sid] = task
@@ -129,6 +138,16 @@ class Port:
         task.add_done_callback(done)
         self.notify()
         return self.store.get(sid)
+
+    @staticmethod
+    def check_name(name, rows):
+        if name is not None:
+            if not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,62}", name) or re.fullmatch(
+                r"[0-9a-f]{12}", name
+            ):
+                raise PortError("Invalid name. Use a short label such as review-1.")
+            if any(r["name"] == name for r in rows):
+                raise PortError(f"Session name already in use: {name}")
 
     def ancestor(self, scope):
         if scope is None:
@@ -166,13 +185,7 @@ class Port:
         rows = self.store.sessions()
         if parent and sum(r["parent"] == scope for r in rows) >= self.children:
             raise PortError("Child session limit reached")
-        if name is not None:
-            if not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,62}", name) or re.fullmatch(
-                r"[0-9a-f]{12}", name
-            ):
-                raise PortError("Invalid name. Use a short label such as review-1.")
-            if any(r["name"] == name for r in rows):
-                raise PortError(f"Session name already in use: {name}")
+        self.check_name(name, rows)
         if prompt and len(self.tasks) + self.reserved >= self.jobs:
             raise PortError("Concurrent turn limit reached")
         sid = secrets.token_hex(6)
@@ -218,9 +231,65 @@ class Port:
         await asyncio.gather(*tasks, return_exceptions=True)
         self.cancelling.difference_update(tasks)
 
+    def owners(self):
+        return {
+            r["provider"] + ":" + r["native_id"]: r["id"]
+            for r in self.store.sessions()
+            if r["native_id"]
+        }
+
+    async def external(self, op, args):
+        if op == "discover":
+            rows = await asyncio.to_thread(
+                native.scan, args.get("provider"), saved=args.get("all", False)
+            )
+            owners = self.owners()
+            return [r.summary() for r in rows if r.ref not in owners]
+        if op == "inspect":
+            item = await asyncio.to_thread(native.resolve, args["session"])
+            return await asyncio.to_thread(
+                native.inspect, item, limit=args.get("limit", 30), after=args.get("after")
+            )
+        async with self.registry:
+            item = native.resolve(args["session"])
+            owner = self.owners().get(item.ref)
+            if owner:
+                if op == "adopt":
+                    return self.store.get(owner)
+                raise PortError(f"Use managed session {owner}")
+            if op == "adopt":
+                if item.status != "saved":
+                    raise PortError(
+                        "Session is open or ownership is uncertain. Release it in the provider first."
+                    )
+                if not item.summary()["adoptable"]:
+                    raise PortError(
+                        "Native transcript or original working directory is unavailable"
+                    )
+                name = args.get("name")
+                self.check_name(name, self.store.sessions())
+                return self.store.create(
+                    secrets.token_hex(6),
+                    name,
+                    None,
+                    item.provider,
+                    None,
+                    item.cwd,
+                    None,
+                    native_id=item.native_id,
+                )
+        if op == "native_send":
+            check_prompt(args["prompt"])
+            return await control(item, args["prompt"])
+        return await control(item)
+
     async def dispatch(self, op, scope=None, **args):
         if self.stopping.is_set():
             raise PortError("Daemon stopping")
+        if op in ("discover", "inspect", "adopt", "native_send", "native_interrupt"):
+            if scope is not None:
+                raise PortError("Native sessions are only accessible to the operator")
+            return await self.external(op, args)
         if op == "new":
             async with self.registry:
                 if self.stopping.is_set():

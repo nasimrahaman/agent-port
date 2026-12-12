@@ -11,13 +11,19 @@ from .client import Client
 from .common import PortError
 
 
-def snapshot(client):
-    rows = client.list(all=True)
+def activity(client, session, native):
+    if ":" in session:
+        if not native or not any(row["id"] == session for row in client.discover()):
+            raise PortError("Not an open native session")
+        return client.inspect(session, limit=100)["events"]
+    return client.call("events", session=session, tail=True, limit=100)
+
+
+def snapshot(client, *, native=False):
+    rows = client.list(all=True, native=native)
     return {
         "sessions": rows,
-        "events": {
-            r["id"]: client.call("events", session=r["id"], tail=True, limit=100) for r in rows
-        },
+        "events": {r["id"]: activity(client, r["id"], native) for r in rows},
     }
 
 
@@ -27,10 +33,10 @@ def page(data=None):
     return template.replace("/*DATA*/null", safe).encode()
 
 
-def serve(port, output=None):
+def serve(port, output=None, *, native=False):
     client = Client()
     if output:
-        data = page(snapshot(client))
+        data = page(snapshot(client, native=native))
         with os.fdopen(os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
             f.write(data)
         print(f"Wrote {output} (includes private session transcripts)")
@@ -51,12 +57,10 @@ def serve(port, output=None):
                     body = page()
                     content = "text/html"
                 elif route == token + "sessions":
-                    body = json.dumps(client.list(all=True)).encode()
+                    body = json.dumps(client.list(all=True, native=native)).encode()
                 elif route.startswith(token + "events/"):
                     session = route.rsplit("/", 1)[-1]
-                    body = json.dumps(
-                        client.call("events", session=session, tail=True, limit=100)
-                    ).encode()
+                    body = json.dumps(activity(client, session, native)).encode()
                 else:
                     return self.send_error(404)
             except PortError:

@@ -65,14 +65,24 @@ class Store:
             (sid, number, time.time(), kind, text),
         )
 
-    def create(self, sid, name, parent, provider, model, cwd, branch):
+    def create(self, sid, name, parent, provider, model, cwd, branch, *, native_id=None):
         with self.db:
             self.db.execute(
-                "INSERT INTO sessions(id,name,parent,provider,model,cwd,branch,created) VALUES(?,?,?,?,?,?,?,?)",
-                (sid, name, parent, provider, model, str(cwd), branch, time.time()),
+                "INSERT INTO sessions(id,name,parent,provider,model,cwd,branch,created,native_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                (sid, name, parent, provider, model, str(cwd), branch, time.time(), native_id),
             )
             self.log(sid, 0, "created", provider)
+            if native_id:
+                self.log(sid, 0, "adopted", native_id)
         return self.get(sid)
+
+    def adopted(self, sid):
+        return (
+            self.db.execute(
+                "SELECT 1 FROM events WHERE session=? AND kind='adopted' LIMIT 1", (sid,)
+            ).fetchone()
+            is not None
+        )
 
     def close(self, sid):
         with self.db:

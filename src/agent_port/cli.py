@@ -27,7 +27,7 @@ def parser():
     new.add_argument("-m", "--model")
     new.add_argument("--worktree", action="store_true", help="create a Git worktree from HEAD")
     new.add_argument("-p", "--prompt", help="initial prompt, or - for stdin")
-    send = command("send", "start a turn", True)
+    send = command("send", "start a managed turn or start/steer a live codex:ID", True)
     send.add_argument("prompt", help="message, or - for stdin")
     wait = command("wait", "wait for a turn and print its answer", True)
     wait.add_argument("--turn", type=int, help="defaults to the current or most recent turn")
@@ -38,8 +38,20 @@ def parser():
             "-t", "--timeout", type=float, help="wait deadline in seconds, leaves turn running"
         )
     command("ls", "list sessions").add_argument(
-        "-a", "--all", action="store_true", help="include closed sessions"
+        "-a", "--all", action="store_true", help="include closed and open external sessions"
     )
+    discover = command("discover", "list local Claude Code and Codex sessions outside agp")
+    discover.add_argument("--provider", choices=("claude", "codex"))
+    discover.add_argument("-a", "--all", action="store_true", help="also show saved conversations")
+    inspect = command("inspect", "read a native transcript without resuming it", True)
+    inspect.add_argument(
+        "-f", "--follow", action="store_true", help="follow new records until Ctrl-C"
+    )
+    inspect.add_argument("--limit", type=int, default=30)
+    inspect.add_argument("--after", type=int, help="byte cursor from a previous page")
+    command(
+        "adopt", "manage a released native session using its existing context", True
+    ).add_argument("-n", "--name")
     command("show", "inspect session metadata", True)
     logs = command("logs", "read a page of events", True)
     logs.add_argument("--limit", type=int, default=100)
@@ -54,8 +66,16 @@ def parser():
     command("start", "start the daemon if needed")
     command("status", "inspect the daemon without starting it")
     command("stop", "stop the daemon and interrupt running turns")
-    sub.add_parser("mcp", help="serve tools over standard input/output")
+    mcp = sub.add_parser("mcp", help="serve tools over standard input/output")
+    mcp.add_argument(
+        "--native", action="store_true", help="also allow access to native history and controls"
+    )
     web = sub.add_parser("dashboard", help="run a read-only local dashboard")
+    web.add_argument(
+        "--native",
+        action="store_true",
+        help="also display open native sessions and their transcripts",
+    )
     web.add_argument("--port", type=int, default=8765)
     web.add_argument(
         "--snapshot", metavar="PATH", help="write private standalone HTML instead of serving"
@@ -67,13 +87,14 @@ def output(result, as_json):
     if as_json:
         print(json.dumps(result, ensure_ascii=False), flush=True)
     elif isinstance(result, list):
+        width = max([12, *(len(row["id"]) for row in result)])
         print(
-            f"{'ID':12}  {'NAME':16}  {'PROVIDER':8}  {'STATE':11}  {'TURN':4}  {'PARENT':12}  DIRECTORY"
+            f"{'ID':{width}}  {'NAME':16}  {'PROVIDER':8}  {'STATE':11}  {'TURN':4}  {'PARENT':12}  DIRECTORY"
         )
         for r in result:
             print(
-                f"{r['id']}  {r['name'] or '-':16}  {r['provider']:8}  {r['status']:11}  "
-                f"{r['turn']:4}  {r['parent'] or '-':12}  {r['cwd']}"
+                f"{r['id']:{width}}  {r.get('name') or '-':16}  {r['provider']:8}  {r['status']:11}  "
+                f"{r.get('turn', '-')!s:>4}  {r.get('parent') or '-':12}  {r['cwd']}"
             )
     elif isinstance(result, dict):
         for key, value in result.items():
@@ -83,18 +104,77 @@ def output(result, as_json):
         print(result)
 
 
+def discovery(rows, as_json):
+    if as_json:
+        return output(rows, True)
+    if not rows:
+        print("No matching native sessions. Use agp discover --all to include saved conversations.")
+        return
+    print(f"{'NATIVE ID':43}  {'STATUS':11}  {'KIND':12}  {'ACTIVITY':10}  DIRECTORY")
+    for row in rows:
+        print(
+            f"{row['id']:43}  {row['status']:11}  {row['kind'] or '-':12}  "
+            f"{row['provider_state'] or '-':10}  {row['cwd'] or '-'}"
+        )
+
+
+def print_event(event, as_json):
+    stamp = time.strftime("%H:%M:%S", time.localtime(event["at"]))
+    line = f"{stamp}  {event['seq']:>5}  {event['kind']:>12}  {event['text']}"
+    output(event if as_json else line, as_json)
+    sys.stdout.flush()
+
+
+def inspect_native(client, a):
+    ref, cursor = a.session, a.after
+    first = True
+    while True:
+        page = client.inspect(ref, after=cursor, limit=a.limit)
+        if a.json and not a.follow:
+            return output(page, True)
+        if not a.json and first:
+            output(page["session"], False)
+            first = False
+        for event in page["events"]:
+            print_event(event, a.json)
+        if not a.follow:
+            return
+        ref = page["session"]["id"]
+        cursor = page["cursor"]
+        if len(page["events"]) < a.limit:
+            time.sleep(0.75)
+
+
 def execute(a):
     op = a.command
     if op == "mcp":
         from .mcp import serve
 
-        return serve(Client())
+        return serve(Client(), native=a.native)
     if op == "dashboard":
         from .dashboard import serve
 
-        return serve(a.port, a.snapshot)
+        return serve(a.port, a.snapshot, native=a.native)
     client = Client(autostart=op not in ("status", "stop"))
     args = {"session": a.session} if hasattr(a, "session") else {}
+    if op == "discover":
+        return discovery(client.discover(provider=a.provider, all=a.all), a.json)
+    if op == "inspect":
+        return inspect_native(client, a)
+    if op == "adopt":
+        row = client.adopt(a.session, name=a.name)
+        return output(row if a.json else row["id"], a.json)
+    if op == "ls":
+        return output(client.list(all=a.all, native=a.all and not client.parent), a.json)
+    if op in ("send", "interrupt") and ":" in a.session:
+        if op == "send":
+            if a.wait or a.timeout is not None:
+                raise PortError("Use agp inspect --follow to observe a native turn")
+            prompt = sys.stdin.read() if a.prompt == "-" else a.prompt
+            return output(client.native_send(a.session, prompt), a.json)
+        if a.tree:
+            raise PortError("Native interrupts target a single turn")
+        return output(client.native_interrupt(a.session), a.json)
     if op in ("new", "send", "wait"):
         if op != "wait":
             prompt = sys.stdin.read() if a.prompt == "-" else a.prompt
@@ -136,14 +216,8 @@ def execute(a):
         else:
             events = Session(a.session, client=client).events(after=a.after, follow=True)
         for event in events:
-            stamp = time.strftime("%H:%M:%S", time.localtime(event["at"]))
-            line = f"{stamp}  {event['seq']:>5}  {event['kind']:>12}  {event['text']}"
-            output(event if a.json else line, a.json)
-            sys.stdout.flush()
+            print_event(event, a.json)
         return
-    if op == "ls":
-        args["all"] = a.all
-        op = "list"
     if op == "interrupt":
         args["tree"] = a.tree
     output(client.call("status" if op == "start" else op, **args), a.json)

@@ -32,8 +32,26 @@ class Client:
             worktree=worktree,
         )
 
-    def list(self, *, all=False):
-        return self.call("list", all=all)
+    def list(self, *, all=False, native=False):
+        rows = self.call("list", all=all)
+        if native:
+            rows.extend(self.discover())
+        return rows
+
+    def discover(self, *, provider=None, all=False):
+        return self.call("discover", provider=provider, all=all)
+
+    def inspect(self, ref, *, after=None, limit=30):
+        return self.call("inspect", session=ref, after=after, limit=limit)
+
+    def adopt(self, ref, *, name=None):
+        return self.call("adopt", session=ref, name=name)
+
+    def native_send(self, ref, prompt):
+        return self.call("native_send", session=ref, prompt=prompt)
+
+    def native_interrupt(self, ref):
+        return self.call("native_interrupt", session=ref)
 
     def wait(self, session, turn=None, timeout=None):
         """Return the exact turn record, including failed/interrupted outcomes."""
@@ -68,6 +86,11 @@ class Session:
         session = cls(row["id"], client=client)
         session._turn = row["turn"] or None
         return session
+
+    @classmethod
+    def adopt(cls, ref, *, name=None, client=None):
+        client = client or Client()
+        return cls(client.adopt(ref, name=name)["id"], client=client)
 
     def spawn(self, provider, **options):
         """Delegate to a child of this session, inheriting its workspace."""

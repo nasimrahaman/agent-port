@@ -50,6 +50,109 @@ A session has a stable ID, an optional name, a workspace, and numbered turns.
 the provider conversation. Only one turn can run per session. Different
 sessions run concurrently.
 
+## Pick up a session from Claude Code or Codex
+
+You can start agents as usual in their own terminals. On the same host and
+under the same OS account, run
+
+```sh
+agp discover                      # open native sessions outside this port
+agp ls --all                      # managed, closed and open external sessions
+agp discover --all --json         # include saved native conversations
+agp discover --provider claude
+agp dashboard --native            # opt in to observing open native sessions
+```
+
+Copy an ID from discovery. Native references have a provider prefix, such
+as `claude:...` or `codex:...`. A unique prefix of the UUID (at least six
+characters) also works after the colon. For example, with your own ID in
+`ref`, you can read the transcript without sending a message.
+
+```sh
+agp inspect "$ref" --limit 10
+agp inspect "$ref" --follow        # Ctrl-C detaches
+agp inspect "$ref" --after 0 --json
+```
+
+Inspection shows prompts, assistant messages and recognized tool names.
+Providers can buffer those records. A newly opened session may have no
+transcript until its first message. The default page covers up to 30 events
+from the final 4 MiB. Pass the JSON page's `cursor` to `--after` to read forward.
+Native cursors are byte offsets, separate from managed event numbers.
+With `--follow --json`, each line is an event and `seq` is its cursor.
+
+### Adopt a saved conversation
+
+Exit the original session first. Look for `saved` and `adoptable: true` in
+`agp discover --all --json`. Adoption records the existing provider ID and
+original working directory. It does not start inference or copy the transcript.
+
+```sh
+id=$(agp adopt "$ref" -n inherited)
+agp send "$id" "Where did we leave off?" --wait
+agp attach "$id"
+```
+
+On the first send, the native CLI resumes the conversation with agent-port's
+normal tool configuration. The managed journal starts at adoption. You can
+still use `agp inspect "$ref"` for earlier messages. Repeating adoption in the
+same port returns the existing managed ID. Closing it releases the registration.
+
+An open or unverified owner blocks adoption. Agent-port checks for an owner
+again before each adopted turn. Keep a single writer per conversation. These
+checks cannot prevent a different process from starting at the same instant.
+If a process has a different PID namespace or lacks access to a registry,
+run agent-port on the provider's host. Use the same `CLAUDE_CONFIG_DIR` and
+`CODEX_HOME` as the original CLIs when starting the daemon.
+
+### Control a loaded Codex thread
+
+For an open thread on the local [Codex app-server](https://learn.chatgpt.com/docs/app-server),
+install the optional WebSocket client in the daemon's environment.
+
+```sh
+python -m pip install -e '.[live]'
+agp send "$ref" "Focus on the failing test"
+agp interrupt "$ref"
+```
+
+With a `codex:` reference, `send` starts a turn if idle or steers the current
+turn. It returns an acknowledgement and native turn ID. Observe progress with
+`agp inspect "$ref" --follow`. These calls use the existing server's permissions,
+run outside the managed job pool, and never start another server to take over.
+A writer lock can also belong to a separate client outside that daemon.
+Such threads and open [Claude Code sessions](https://code.claude.com/docs/en/agent-view)
+support observation only. Use their native client for live input, or release
+and adopt them.
+
+### Native access for agents
+
+```python
+from agent_port import Client, Session
+
+client = Client()
+for row in client.discover(all=True):
+    print(row["id"], row["status"], row["cwd"])
+
+# For an operator-selected, released native reference
+history = client.inspect(ref, limit=10)
+session = Session.adopt(ref)
+```
+
+`Client.native_send(ref, prompt)` and `Client.native_interrupt(ref)` address
+loaded Codex threads. A trusted external supervisor can use `agp mcp --native`
+to add `discover`, `inspect`, `adopt`, `native_send` and `native_interrupt`.
+That option grants access to other projects' conversations and control of
+live Codex threads. It's off by default. Managed children never get those
+tools. The dashboard also requires explicit `--native` to include external
+sessions, including in snapshot files.
+
+**Compatibility.** Discovery reads local Claude Code session registrations
+and project transcripts, plus Codex writer locks and session rollouts.
+These formats can change. Coverage is local and excludes cloud-only sessions,
+archived Codex rollouts and nested Claude subagent logs. Verified on Linux
+with Claude Code 2.1.346 and Codex CLI 0.177.3.
+
 ## Delegate from an agent
 
 Agent-port supplies an `agp` MCP server to each managed provider turn. For
@@ -131,7 +234,7 @@ for event in reviewer.events(after=0, follow=True):
 
 | Command | Behavior |
 | --- | --- |
-| `agp ls -a` | Include archived sessions. Their IDs still work for inspection. |
+| `agp ls -a` | Include closed sessions and open native sessions. |
 | `agp show ID` | Print IDs, provider, model override, parent, workspace and latest state. |
 | `agp send ID - --wait` | Read a prompt from stdin and print the final answer. |
 | `agp wait ID --turn 2 --json` | Read a particular turn, even after later turns finish. |

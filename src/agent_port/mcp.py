@@ -68,9 +68,39 @@ TOOLS = {
 }
 
 
-def catalog(client):
+NATIVE_TOOLS = {
+    "discover": (
+        "List open external sessions. Set all for saved conversations.",
+        [],
+        {"provider": {"type": "string", "enum": ["claude", "codex"]}, "all": BOOL},
+    ),
+    "inspect": (
+        "Read a native session's visible messages. Use cursor as after to continue.",
+        ["session"],
+        {"session": SESSION, "after": NUMBER, "limit": {**NUMBER, "minimum": 1, "maximum": 500}},
+    ),
+    "adopt": (
+        "Register a saved conversation. Use the returned managed id for send and wait.",
+        ["session"],
+        {"session": SESSION, "name": TEXT},
+    ),
+    "native_send": (
+        "Start or steer a turn on the existing local Codex daemon.",
+        ["session", "prompt"],
+        {"session": SESSION, "prompt": TEXT},
+    ),
+    "native_interrupt": (
+        "Interrupt the active turn on the existing local Codex daemon.",
+        ["session"],
+        {"session": SESSION},
+    ),
+}
+
+
+def catalog(client, *, native=False):
+    tools = {**TOOLS, **NATIVE_TOOLS} if native and not client.parent else TOOLS
     result = []
-    for name, (description, required, fields) in TOOLS.items():
+    for name, (description, required, fields) in tools.items():
         if name == "new" and not client.parent:
             fields = {
                 **fields,
@@ -91,8 +121,11 @@ def catalog(client):
     return result
 
 
-def invoke(client, name, args):
-    schema = next((tool["inputSchema"] for tool in catalog(client) if tool["name"] == name), None)
+def invoke(client, name, args, *, native=False):
+    schema = next(
+        (tool["inputSchema"] for tool in catalog(client, native=native) if tool["name"] == name),
+        None,
+    )
     if not schema or not isinstance(args, dict) or set(schema["required"]) - args.keys():
         raise PortError("Unknown tool or missing arguments")
     types = {"string": str, "integer": int, "boolean": bool}
@@ -109,7 +142,7 @@ def invoke(client, name, args):
     return client.call(name, **args)
 
 
-def handle(client, request):
+def handle(client, request, *, native=False):
     method = request.get("method")
     params = request.get("params") or {}
     reply = {"jsonrpc": "2.0", "id": request.get("id")}
@@ -123,10 +156,10 @@ def handle(client, request):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": catalog(client)}
+        result = {"tools": catalog(client, native=native)}
     elif method == "tools/call":
         try:
-            value = invoke(client, params.get("name"), params.get("arguments", {}))
+            value = invoke(client, params.get("name"), params.get("arguments", {}), native=native)
             text = json.dumps(value, ensure_ascii=False)
             result = {"content": [{"type": "text", "text": text}]}
         except (PortError, ValueError, TypeError) as e:
@@ -136,7 +169,7 @@ def handle(client, request):
     return {**reply, "result": result}
 
 
-def serve(client):
+def serve(client, *, native=False):
     for line in sys.stdin.buffer:
         try:
             msg = json.loads(line)
@@ -149,7 +182,7 @@ def serve(client):
             elif "id" not in msg:
                 continue
             else:
-                reply = handle(client, msg)
+                reply = handle(client, msg, native=native)
         except ValueError:
             reply = {
                 "jsonrpc": "2.0",
