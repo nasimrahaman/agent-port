@@ -49,6 +49,9 @@ def launch(session):
         if session["model"]:
             argv.extend(["--model", session["model"]])
     else:
+        # Only the injected, descendant-scoped server may run without prompting.
+        # With approvalPolicy=never Codex rejects MCP calls that need a prompt.
+        server["default_tools_approval_mode"] = "approve"
         # CLI overrides take TOML values. Strings and arrays of strings are JSON-compatible.
         config = (
             "mcp_servers.agp={"

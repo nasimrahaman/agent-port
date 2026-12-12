@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from agent_port import Client, PortError, Session, TurnError
 from agent_port.dashboard import page, snapshot
+from agent_port.providers import launch
 from agent_port.store import Store
 
 
@@ -300,3 +301,14 @@ class Integration(unittest.TestCase):
     def test_codex_events_before_acknowledgement(self):
         session = Session.create("codex", prompt="early")
         self.assertEqual(session.wait(timeout=3), "first:early")
+
+    def test_headless_delegation_approval_is_scoped(self):
+        session = Session.create("codex")
+        argv = launch(session.info()).argv
+        self.assertEqual(argv[:3], ["codex", "app-server", "-c"])
+        self.assertEqual(len(argv), 4)
+        config = argv[3]
+        self.assertTrue(config.startswith("mcp_servers.agp={"))
+        self.assertIn('default_tools_approval_mode="approve"', config)
+        self.assertIn('"--parent", "' + session.id + '"', config)
+        self.assertIn('"agent_port.mcp"', config)

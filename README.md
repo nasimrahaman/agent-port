@@ -164,7 +164,10 @@ CLI / Python / MCP  ── private FIFO ──▶  local daemon  ──▶  SQLi
 - **Codex** uses [app-server](https://learn.chatgpt.com/docs/app-server)
   over stdio. The adapter starts or resumes a thread, sends the turn and
   journals completed items. It asks for workspace-write with approval policy
-  `never`. Requests for interactive escalation are declined.
+  `never`. The process-local [MCP configuration](https://developers.openai.com/codex/config-reference)
+  sets `default_tools_approval_mode = "approve"` only on the injected `agp`
+  server. This lets Codex delegate without a prompt. Interactive escalation
+  requests are declined. User configuration files are left untouched.
 - **Claude Code** uses [programmatic mode](https://code.claude.com/docs/en/headless)
   with structured output and `--resume`. Agent-port allows the injected
   `mcp__agp__*` tools. Other actions follow Claude's headless permissions.
@@ -214,3 +217,15 @@ python -m unittest discover -s tests -v
 The integration suite runs isolated daemons and executable protocol fixtures
 for both providers. It requires Git and makes no live model calls. The Codex
 app-server protocol is experimental. Check compatibility after CLI upgrades.
+
+### Live delegation check
+
+The separate smoke test requires both CLIs to be installed and signed in.
+It uses real provider quota. It asks Codex to delegate to Claude, then Claude
+to delegate to Codex. The test checks the parent IDs, MCP calls, and final file
+contents in a disposable Git worktree. The provider CLIs may keep their own
+session history.
+
+```sh
+AGP_LIVE_TESTS=1 python tests/live_delegation.py -v
+```
