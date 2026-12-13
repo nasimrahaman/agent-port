@@ -324,6 +324,8 @@ class Integration(PortTestCase):
                 "providers",
                 "new",
                 "list",
+                "overview",
+                "report",
                 "search",
                 "show",
                 "send",

@@ -92,6 +92,94 @@ class NativeSessions(unittest.TestCase):
             )
         )
 
+    def test_overview_activity_evidence_and_native_scope(self):
+        self.live_claude()
+        append(
+            self.transcript,
+            {
+                **self.hello,
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {"type": "thinking", "thinking": "private"},
+                        {"type": "tool_use", "name": "Read", "input": "private"},
+                    ]
+                },
+            },
+            {**self.hello, "isMeta": True, "message": {"content": "private"}},
+            {**self.hello, "message": {"content": [{"type": "tool_result", "content": "private"}]}},
+        )
+        self.lock.touch()
+        with self.lock.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.client.overview(managed=True)["total"], 0)
+            self.assertEqual(invoke(self.client, "overview", {})["total"], 0)
+            self.assertEqual(
+                invoke(self.client, "overview", {"managed": True}, native=True)["total"], 0
+            )
+            with self.assertRaises(PortError):
+                invoke(self.client, "overview", {"managed": False})
+            page = invoke(self.client, "overview", {}, native=True)
+            self.assertNotIn("private", json.dumps(page))
+            self.assertEqual(page["counts"], {"running": 1, "open": 1})
+            claude, codex = page["sessions"]
+            self.assertEqual(
+                (claude["state"], claude["basis"], claude["provider_state"]),
+                ("running", "provider", "busy"),
+            )
+            self.assertEqual(claude["prompt"], "hi")
+            self.assertEqual(claude["latest"], {"kind": "tool", "text": "Read"})
+            self.assertEqual(codex["basis"], "registration")
+            append(
+                self.rollout,
+                event("task_started"),
+                event("user_message", message="test work"),
+                event("agent_message", message="need help?"),
+                event("exec_command_end", output="private"),
+            )
+            (cx,) = self.client.overview(provider="codex")["sessions"]
+            self.assertEqual(
+                (cx["state"], cx["basis"], cx["signal"]), ("running", "transcript", "task_started")
+            )
+            self.assertEqual(cx["latest"], {"kind": "tool", "text": "exec_command_end"})
+            self.assertNotIn("private", json.dumps(cx))
+            append(self.rollout, event("agent_message", message="response"), event("task_complete"))
+            self.assertEqual(self.client.overview(provider="codex")["counts"], {"completed": 1})
+            append(self.rollout, event("task_started"), event("turn_aborted"))
+            (hit,) = self.client.overview(attention=True)["sessions"]
+            self.assertEqual((hit["state"], hit["status"]), ("interrupted", "open"))
+            self.assertNotIn("prompt", hit)
+            self.assertNotIn("latest", hit)
+
+            parent = Session.create("echo")
+            child = Client(parent=parent.id)
+            self.assertEqual(child.call("overview", managed=False)["total"], 0)
+            self.assertEqual(invoke(child, "overview", {}, native=True)["total"], 0)
+        self.assertEqual(self.client.overview(provider="codex")["total"], 0)
+
+    def test_overview_tail_bounds_missing_history_and_ownership(self):
+        adopted = Session.adopt("claude:" + CLAUDE)
+        self.live_claude(status="idle")
+        (hit,) = self.client.overview()["sessions"]
+        self.assertEqual(hit["id"], adopted.id)
+        adopted.close()
+        append(self.transcript, {**self.hello, "message": {"content": "old prompt" + "x" * 300000}})
+        append(
+            self.transcript,
+            {**self.hello, "type": "assistant", "message": {"content": "recent reply"}},
+        )
+        with self.transcript.open("ab") as f:
+            f.write(b'{"type":"user","message":{"content":"partial"}}')
+        (hit,) = json.loads(cli("overview", "--json", "--cwd", str(self.root)))["sessions"]
+        self.assertEqual(hit["history"], "tail")
+        self.assertEqual(hit["latest"]["text"], "recent reply")
+        self.assertNotIn("prompt", hit)
+        self.assertEqual(hit["state"], "idle")
+        self.transcript.unlink()
+        self.live_claude(status="mystery")
+        (hit,) = self.client.overview()["sessions"]
+        self.assertEqual((hit["history"], hit["state"]), ("unavailable", "open"))
+
     def test_search_native_messages_and_cursors(self):
         append(
             self.transcript,

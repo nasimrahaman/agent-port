@@ -7,7 +7,7 @@ import sys
 
 from . import __version__
 from .client import Client
-from .common import BACKENDS, LONG_POLL, PROVIDERS, PortError
+from .common import BACKENDS, LONG_POLL, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
 from .prime import TOPICS, guide
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -39,6 +39,38 @@ TOOLS = {
         "List visible sessions, including their parent IDs and turn numbers.",
         [],
         {"all": BOOL},
+    ),
+    "overview": (
+        (
+            "Summarize managed sessions, attention first. Includes counts, status, progress reports, "
+            "prompt and activity previews. Continue with next_offset. Completed means a turn ended."
+        ),
+        [],
+        {
+            "attention": {
+                **BOOL,
+                "description": "Only blockers, input requests, errors, interruptions and permission denials",
+            },
+            "all": {**BOOL, "description": "Include closed managed sessions"},
+            "provider": {**TEXT, "enum": list(PROVIDERS)},
+            "cwd": {**TEXT, "description": "Directory and its descendants"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+            "offset": NUMBER,
+            "max_bytes": {
+                "type": "integer",
+                "minimum": 1024,
+                "maximum": 65536,
+                "default": OVERVIEW_BYTES,
+            },
+        },
+    ),
+    "report": (
+        (
+            "Report your own running turn's progress to your supervisor. Say what is blocking you "
+            "or what input you need. Execution continues after reporting."
+        ),
+        ["state", "summary"],
+        {"state": {**TEXT, "enum": list(REPORT_STATES)}, "summary": {**TEXT, "maxLength": 500}},
     ),
     "search": (
         "Search visible managed prompts and replies for literal text. Latest hit per session.",
@@ -123,6 +155,11 @@ def catalog(client, *, native=False):
     tools = {**TOOLS, **NATIVE_TOOLS} if native and not client.parent else TOOLS
     result = []
     for name, (description, required, fields) in tools.items():
+        if name == "report" and not client.parent:
+            continue
+        if name == "overview" and native and not client.parent:
+            description += " Includes open native sessions."
+            fields = {**fields, "managed": {**BOOL, "description": "Only managed sessions"}}
         if name == "search" and native and not client.parent:
             description = (
                 "Search managed and native prompts and replies for literal text. "
@@ -171,8 +208,10 @@ def invoke(client, name, args, *, native=False):
         return guide(mcp=True, **args)
     if name == "new":
         return client.create(**args)
-    if name == "search":
-        return client.search(**{"managed": not native or bool(client.parent), **args})
+    if name in ("overview", "search"):
+        if not native or client.parent:
+            args = {**args, "managed": True}
+        return client.overview(**args) if name == "overview" else client.search(**args)
     if name == "send":
         if ":" in args["session"] and (not native or client.parent):
             raise PortError("Sending to native IDs requires an operator running agp mcp --native")

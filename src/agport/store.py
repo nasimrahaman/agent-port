@@ -145,6 +145,27 @@ class Store:
             raise PortError(f"No turn {number} in {sid}")
         return dict(row)
 
+    def brief(self, sid, number):
+        """Read only previews and signals from one turn, newest event first."""
+        turn = self.db.execute(
+            "SELECT status, substr(prompt,1,512) AS prompt, substr(answer,1,512) AS answer, "
+            "substr(error,1,512) AS error FROM turns WHERE session=? AND turn=?",
+            (sid, number),
+        ).fetchone()
+        events = self.db.execute(
+            "SELECT turn, kind, at, substr(text,1,4096) AS text FROM events "
+            "WHERE session=? ORDER BY seq DESC",
+            (sid,),
+        )
+        recent = {}
+        for event in events:
+            if event["turn"] != number or event["kind"] == "prompt":
+                break
+            kind = event["kind"]
+            if kind in ("report", "denied", "tool", "message"):
+                recent.setdefault(kind, event)
+        return turn, recent
+
     def events(self, sid, after, limit, tail=False):
         order = "DESC" if tail else "ASC"
         rows = self.db.execute(

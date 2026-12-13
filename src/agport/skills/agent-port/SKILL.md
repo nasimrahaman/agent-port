@@ -7,7 +7,7 @@ description: Coordinate persistent local Codex and Claude Code sessions with age
 
 Check `agp providers --json` or MCP `providers`. Choose `--backend exec` for one process per turn, `protocol` for persistent structured sessions or `pty` for interactive work with an operator. Use `agp attach ID -i` during a PTY turn. Ctrl-] detaches.
 
-1. **Find existing work.** Use `agp ls --managed --json` or `agp search "phrase" --json`. Check provider, directory, parent and turn with `agp show ID --json` for managed IDs. Reuse authorized sessions. Collect finished answers before sending more. Leave unrelated and human-operated sessions alone.
+1. **Check progress.** Run `agp overview --json` or MCP `overview`. Check attention first. A completed turn may still leave work. Find history with `agp search "phrase" --json`. Check provider, directory and parent before reuse. Leave unrelated sessions alone.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Choose `claude` for Claude Code or `echo` for an offline test. Give each worker a scope, checks and a concise deliverable. Set a delegation limit. Save the returned **id and turn**.
 3. **Isolate writers.** Add `--worktree` to each new writer in Git. Each starts at committed HEAD without local edits. Otherwise sessions share files. Launch independent tasks before waiting.
 4. **Collect.** Run `agp wait ID --turn N --timeout 60 --json`. Read `answer` on `completed` and `error` on `failed` or `interrupted`. Exit 124 leaves work running. Wait again on the same pair. Only one turn runs per session. For progress use `agp logs ID --limit 8 --json`, then `--after LAST_SEQ`.
@@ -15,9 +15,9 @@ Check `agp providers --json` or MCP `providers`. Choose `--backend exec` for one
 
 Operator `agp ls` includes native IDs. On request, `agp send REF "task" --json` adopts a saved chat, directs live Codex or posts to Claude's inbox. Posts are unconfirmed. Check `agp inspect REF` before retrying.
 
-From an operator shell, `agp new` creates a root session. To create a child, use the parent's injected MCP `new` or Python `parent.spawn(...)`. Children inherit the workspace by default.
+Operator `agp new` creates a root. Use injected MCP `new` or Python `parent.spawn(...)` for a child in the same workspace.
 
-Injected MCP tools see descendants only. Use `list`, `search`, `show`, `new`, `send`, `wait`, `events` and `diff`. Pass the ID as `session`. Repeat `wait` on `running`. Native tools are unavailable.
+Injected MCP sees descendants only. Pass IDs as `session`. Repeat `wait` on `running`. During your turn use `report(state="blocked", summary="Need test data")` for blockers, or report `needs-input`, `working` or `done`.
 
 ## Read as needed
 

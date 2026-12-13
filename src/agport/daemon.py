@@ -14,6 +14,7 @@ from pathlib import Path
 from . import claude_live, native, providers, transport
 from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
+from .overview import overview, report
 from .search import search
 from .store import Store
 
@@ -428,14 +429,17 @@ class Port:
                 await self.shutdown()
             return "Stopped"
         parent = self.ancestor(scope)
-        if op in ("list", "search"):
-            rows = self.store.sessions(op == "search" or args.get("all", False))
+        if op == "report":
+            return report(self, parent, **args)
+        if op in ("list", "search", "overview"):
+            rows = self.store.sessions(op == "search" or args.pop("all", False))
             if parent:
                 visible = descendants(rows, scope) - {scope}
                 rows = [r for r in rows if r["id"] in visible]
+                args["managed"] = True
+            if op == "overview":
+                return await overview(self.store, rows, **args)
             if op == "search":
-                if parent:
-                    args["managed"] = True
                 return await asyncio.to_thread(search, self.root / "port.db", rows, **args)
             return [self.describe(row) for row in rows]
 

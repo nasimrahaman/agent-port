@@ -45,6 +45,14 @@ Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wa
 
 Event kinds include `created`, `adopted`, `prompt`, `native`, `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
 
+## Overview and progress
+
+`overview` returns `total`, `counts` by state, `attention` (count), `sessions` and `next_offset` (null on the final page). Counts cover all matches after filtering. Each row gives `id`, `provider`, `source`, underlying `status`, summary `state`, `basis` and `updated`. Check optional `name`, `parent`, `cwd`, `turn`, `prompt`, `latest` (kind and text), `report` (state, summary and at), `denied` and `attention` (reason). A row marked `truncated` needs a larger byte budget for detail.
+
+- Managed `basis=turn` uses the latest turn. `completed` means the turn returned successfully. `basis=report` means the worker reported `blocked` or `needs-input`, or reported `done` and the turn succeeded. Check `status` before sending. Failures and interruptions take priority. Permission denials are also flagged for review. A new turn clears the displayed report. Idle and closed sessions use `basis=session`.
+- Native `basis=provider` uses Claude's `provider_state`. `basis=transcript` uses a recorded Codex `signal` such as `task_complete`. `basis=registration` gives no turn outcome. `history=tail` means only the last 256 KiB were checked. `history=unavailable` means no readable file. A missing preview does not imply inactivity. Use `inspect` for context.
+- `report` returns `id`, `turn` and `state`. Journal events of kind `report` carry the state and summary as JSON in `text`. Retrieve the actual managed result with `wait` using the pinned ID and turn.
+
 ## Search results
 
 `search` returns an array, empty when there are no matches. Each hit has `id`, `name` (nullable), `provider`, `cwd`, `status`, `at` (Unix seconds), `kind` (`prompt` or `message`), `snippet`, `source`, `ref`, `after` and `turn`. Each conversation appears once. Use `id` to identify the session, including its current managed owner after adoption.

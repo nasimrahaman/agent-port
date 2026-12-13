@@ -10,6 +10,8 @@ BACKENDS = ("exec", "protocol", "pty")
 DEFAULT_BACKENDS = {"codex": "protocol", "claude": "exec", "echo": "exec"}
 MAX_FRAME = 16 * 1024 * 1024
 LONG_POLL = 15
+REPORT_STATES = ("working", "blocked", "needs-input", "done")
+OVERVIEW_BYTES = 8192
 
 
 class PortError(Exception):

@@ -7,7 +7,7 @@ import time
 
 from . import __version__
 from .client import Client, Session
-from .common import BACKENDS, PROVIDERS, PortError
+from .common import BACKENDS, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
 from .prime import SKILL_DIR, TOPICS, guide
 
 
@@ -58,6 +58,29 @@ def parser():
     ls = command("ls", "list open managed and external Claude Code and Codex sessions")
     ls.add_argument("--managed", action="store_true", help="only show sessions managed by agp")
     ls.add_argument("-a", "--all", action="store_true", help="also include closed managed sessions")
+    overview = command("overview", "summarize visible session progress, attention first")
+    overview.add_argument("--managed", action="store_true", help="only managed sessions")
+    overview.add_argument(
+        "-a", "--all", action="store_true", help="include archived managed sessions"
+    )
+    overview.add_argument(
+        "--attention",
+        action="store_true",
+        help="only blockers, input requests, failures, interruptions and permission denials",
+    )
+    overview.add_argument("--provider", choices=PROVIDERS)
+    overview.add_argument("-C", "--cwd", help="restrict to this directory and its descendants")
+    overview.add_argument("-n", "--limit", type=int, default=20, help="sessions per page, 1–100")
+    overview.add_argument("--offset", type=int, default=0, help="resume at next_offset")
+    overview.add_argument(
+        "--max-bytes",
+        type=int,
+        default=OVERVIEW_BYTES,
+        help="JSON byte budget, 1024–65536 (default %(default)s)",
+    )
+    report = command("report", "report progress from inside a running managed agent")
+    report.add_argument("state", choices=REPORT_STATES)
+    report.add_argument("summary", help="short update, request or blocker (up to 500 characters)")
     search = command(
         "search", "find the latest matching prompt or reply per session, including history"
     )
@@ -157,6 +180,35 @@ def discovery(rows, as_json):
         )
 
 
+def print_overview(page, as_json):
+    if as_json:
+        return output(page, True)
+    print(f"{page['total']} sessions · {page['attention']} need attention")
+    for row in page["sessions"]:
+        marker = "!" if row.get("attention") else " "
+        name = f" ({row['name']})" if row.get("name") else ""
+        stamp = (
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(row["updated"]))
+            if row["updated"]
+            else "-"
+        )
+        print(
+            f"{marker} {row['state']:11}  {row['id']}{name}  {row['provider']}  {stamp}  {row.get('cwd', '')}"
+        )
+        if row.get("prompt"):
+            print(f"    prompt  {row['prompt']}")
+        if progress := row.get("report"):
+            print(f"    reported {progress['state']}  {progress['summary']}")
+        if latest := row.get("latest"):
+            print(f"    {latest['kind']}  {latest['text']}")
+        if "denied" in row:
+            print(f"    denied  {row['denied']}")
+        if row.get("truncated"):
+            print("    Details omitted. Increase --max-bytes.")
+    if page["next_offset"] is not None:
+        print(f"Continue with --offset {page['next_offset']}")
+
+
 def search_results(rows, as_json):
     if as_json:
         return output(rows, True)
@@ -235,6 +287,20 @@ def execute(a):
         return attach(client, a.session)
     if op == "discover":
         return discovery(client.discover(provider=a.provider, all=a.all), a.json)
+    if op == "overview":
+        page = client.overview(
+            managed=a.managed,
+            all=a.all,
+            attention=a.attention,
+            provider=a.provider,
+            cwd=a.cwd,
+            limit=a.limit,
+            offset=a.offset,
+            max_bytes=a.max_bytes,
+        )
+        return print_overview(page, a.json)
+    if op == "report":
+        return output(client.report(a.state, a.summary), a.json)
     if op == "search":
         rows = client.search(
             a.query,

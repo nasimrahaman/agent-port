@@ -144,6 +144,54 @@ This checkout links the same skill under `.agents/skills/agent-port` and
 printed by `agp prime --path` into that project's skills directory as
 `agent-port`. The CLI and MCP guide work without installing a skill.
 
+## Check progress across sessions
+
+Start a supervisor pass with `agp overview --json`, Python `Client().overview()`
+or the MCP `overview` tool. One call returns counts and a page of short
+prompt, progress and activity previews. Sessions needing attention come
+first, followed by running turns, then other sessions ordered by recency.
+
+```sh
+agp overview --json
+agp overview --attention --managed --json
+agp overview --provider claude --cwd ~/python --max-bytes 4096 --json
+```
+
+Check `attention` for blockers, input requests, failures, interruptions and
+tool permission denials. A denial may have been worked around. Each row
+keeps its underlying `status` alongside the summary `state` and its `basis`.
+For example, a worker can finish a turn asking for credentials. If it reports
+that blocker, the supervisor sees `status=completed` and `state=blocked`.
+Use `agp wait ID --turn N --json` to collect the actual result.
+
+From inside a running managed agent, report progress through the injected
+MCP tool `report(state="blocked", summary="Need a test account")`, Python
+`Client().report(...)` or the CLI.
+
+```sh
+agp report needs-input "Which database should the migration target?"
+agp report working "Using staging. Running the migration tests."
+agp report done "Migration applied on staging. All 24 tests passed."
+```
+
+Each update belongs to the caller's current turn and leaves it running. The
+latest report replaces the previous one in the overview. A new turn starts
+fresh. A successful turn with a `done` report shows `done`. A successful
+turn without a report shows `completed`. Verify results independently.
+
+The operator CLI and Python include open external sessions. Use `--managed`
+to omit them and `--all` to include archived managed sessions. MCP needs
+`agp mcp --native` to see external sessions. Managed agents see only their
+descendants. Claude activity comes from its registration. Codex activity
+uses recorded turn events in the last 256 KiB of the transcript. `open`
+alone leaves activity unknown. AGP reads locally without asking a model to
+interpret conversations. Previews may contain sensitive text.
+
+By default the JSON page fits 8,192 UTF-8 bytes and 20 sessions. Set
+`--max-bytes` (1,024–65,536) and `--limit` (1–100) to change those bounds.
+If `next_offset` is non-null, pass it as `--offset` with the same filters.
+Counts cover every matching session. Ordering can change between live reads.
+
 ## Search conversations
 
 Find a session by something you or the agent said, even if the session has
@@ -394,6 +442,8 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | `providers` | Inspect available backends, defaults and CLI installation status. |
 | `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`. Standalone clients can pass an absolute `cwd`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
+| `overview` | Get a bounded page of session summaries. Set `attention` to focus on potential problems. |
+| `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |
 | `search` | Find a literal `query` in visible prompts and replies. Filter by `provider`, `cwd`, `since`, `open` and `limit`. |
 | `send` | Submit a `prompt` to a `session`. Save the returned `turn`. |
 | `wait` | Pass `session` and `turn`. Wait up to 15 seconds per call. Call again if the status is `running`. |
@@ -445,6 +495,7 @@ for event in reviewer.events(after=0, follow=True):
 | Command | Behavior |
 | --- | --- |
 | `agp ls` | List open managed sessions and open local Claude Code and Codex sessions. |
+| `agp overview --json` | Check progress and issues across sessions. Add `--attention` for issues only. |
 | `agp ls --managed` | Limit the list to sessions managed by this port. |
 | `agp ls -a` | Include closed managed sessions. Works with `--managed`. |
 | `agp search "text"` | Find the latest matching message per conversation, including saved history. |

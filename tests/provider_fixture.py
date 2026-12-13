@@ -46,6 +46,34 @@ def claude():
         prompt = read()["message"]["content"] if streaming else sys.stdin.read()
         emit(type="system", subtype="init", session_id=native)
         exercise(prompt)
+        if prompt in ("report-blocked", "report-done"):
+            request = {
+                "id": 1,
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": {
+                    "name": "report",
+                    "arguments": {
+                        "state": prompt.split("-")[1],
+                        "summary": "fixture progress",
+                    },
+                },
+            }
+            response = subprocess.check_output(
+                [server["command"], *server["args"]],
+                input=json.dumps(request) + "\n",
+                text=True,
+                timeout=5,
+            )
+            assert not json.loads(response)["result"].get("isError")
+        if prompt == "denied":
+            emit(
+                type="result",
+                subtype="success",
+                result="partial",
+                permission_denials=[{"tool_name": "Write"}],
+            )
+            return
         if prompt == "fail":
             emit(type="result", subtype="error", is_error=True, result="quota exceeded")
             return

@@ -4,7 +4,7 @@ import os
 import time
 from pathlib import Path
 
-from .common import LONG_POLL, PortError, TurnError
+from .common import LONG_POLL, OVERVIEW_BYTES, PortError, TurnError
 from .transport import request
 
 
@@ -54,6 +54,35 @@ class Client:
 
     def discover(self, *, provider=None, all=False):
         return self.call("discover", provider=provider, all=all)
+
+    def overview(
+        self,
+        *,
+        managed=False,
+        all=False,
+        attention=False,
+        provider=None,
+        cwd=None,
+        limit=20,
+        offset=0,
+        max_bytes=OVERVIEW_BYTES,
+    ):
+        """Return a bounded page of visible session progress, attention first."""
+        return self.call(
+            "overview",
+            managed=managed,
+            all=all,
+            attention=attention,
+            provider=provider,
+            cwd=str(Path(cwd).expanduser().resolve()) if cwd is not None else None,
+            limit=limit,
+            offset=offset,
+            max_bytes=max_bytes,
+        )
+
+    def report(self, state, summary):
+        """Publish a progress update for this managed agent's running turn."""
+        return self.call("report", state=state, summary=summary)
 
     def search(
         self, query, *, provider=None, cwd=None, since=None, open=False, managed=False, limit=20
