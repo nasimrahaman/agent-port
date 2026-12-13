@@ -111,6 +111,11 @@ def catalog(client, *, native=False):
     tools = {**TOOLS, **NATIVE_TOOLS} if native and not client.parent else TOOLS
     result = []
     for name, (description, required, fields) in tools.items():
+        if name == "send" and native and not client.parent:
+            description = (
+                "Send to a managed session or auto-adopt a saved claude:ID or codex:ID. "
+                "Returns id and turn. Live Codex returns action and turn_id instead."
+            )
         if name == "new" and not client.parent:
             fields = {
                 **fields,
@@ -147,6 +152,10 @@ def invoke(client, name, args, *, native=False):
         return guide(mcp=True, **args)
     if name == "new":
         return client.create(**args)
+    if name == "send":
+        if ":" in args["session"] and (not native or client.parent):
+            raise PortError("Sending to native IDs requires an operator running agp mcp --native")
+        return client.send(**args)
     if name == "wait":
         record = client.call(name, **{"timeout": LONG_POLL, **args})
         record.pop("prompt", None)

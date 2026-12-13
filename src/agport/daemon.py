@@ -163,7 +163,11 @@ class Port:
         finally:
             self.notify()
 
-    def send(self, session, prompt):
+    def check_capacity(self):
+        if len(self.tasks) + self.reserved >= self.jobs:
+            raise PortError("Concurrent turn limit reached")
+
+    def send(self, session, prompt, *, source=None):
         check_prompt(prompt, session["backend"])
         sid, number = session["id"], session["turn"] + 1
         if session["closed"]:
@@ -172,10 +176,13 @@ class Port:
             raise PortError("Provider process is stopping. Retry after it exits.")
         if session["status"] == "running":
             raise PortError("Turn already running. Wait or interrupt first.")
-        if len(self.tasks) + self.reserved >= self.jobs:
-            raise PortError("Concurrent turn limit reached")
-        if session["native_id"] and self.store.adopted(sid) and not self.describe(session)["pid"]:
-            item = native.resolve(session["provider"] + ":" + session["native_id"])
+        self.check_capacity()
+        if (
+            session["native_id"]
+            and (source or self.store.adopted(sid))
+            and not self.describe(session)["pid"]
+        ):
+            item = source or native.resolve(session["provider"] + ":" + session["native_id"])
             if item.status != "saved" or item.cwd != session["cwd"]:
                 raise PortError("Native session is open, unverifiable or has changed workspace")
         self.store.start(sid, number, prompt)
@@ -248,8 +255,8 @@ class Port:
         if parent and sum(r["parent"] == scope for r in rows) >= self.children:
             raise PortError("Child session limit reached")
         self.check_name(name, rows)
-        if prompt and len(self.tasks) + self.reserved >= self.jobs:
-            raise PortError("Concurrent turn limit reached")
+        if prompt:
+            self.check_capacity()
         sid = secrets.token_hex(6)
         branch = None
         if worktree:
@@ -300,6 +307,26 @@ class Port:
             if r["native_id"]
         }
 
+    def adopt(self, item, *, name=None, backend=None):
+        if item.status != "saved":
+            raise PortError(
+                "Session is open or ownership is uncertain. Release it in the provider first."
+            )
+        if not item.summary()["adoptable"]:
+            raise PortError("Native transcript or original working directory is unavailable")
+        self.check_name(name, self.store.sessions())
+        return self.store.create(
+            secrets.token_hex(6),
+            name,
+            None,
+            item.provider,
+            None,
+            item.cwd,
+            None,
+            native_id=item.native_id,
+            backend=backend,
+        )
+
     async def external(self, op, args):
         if op == "discover":
             rows = await asyncio.to_thread(
@@ -312,39 +339,44 @@ class Port:
             return await asyncio.to_thread(
                 native.inspect, item, limit=args.get("limit", 30), after=args.get("after")
             )
+        # Decide once under the same lock as explicit adoption and close. A failed
+        # live request may already have reached Codex. Never retry it as a resume.
         async with self.registry:
+            if self.stopping.is_set():
+                raise PortError("Daemon stopping")
             item = native.resolve(args["session"])
             owner = self.owners().get(item.ref)
-            if owner:
-                if op == "adopt":
+            if op == "adopt":
+                if owner:
                     row = self.store.get(owner)
                     if args.get("backend") not in (None, row["backend"]):
                         raise PortError("Existing session uses a different backend")
                     return row
+                return self.adopt(item, name=args.get("name"), backend=args.get("backend"))
+            if op == "send_ref":
+                if owner:
+                    return self.send(self.store.get(owner), args["prompt"], source=item)
+                if item.status == "saved":
+                    # Reject invalid or unschedulable work before registering a session.
+                    check_prompt(args["prompt"])
+                    self.check_capacity()
+                    return self.send(self.adopt(item), args["prompt"], source=item)
+                if item.status != "open":
+                    raise PortError(
+                        "Native session ownership is unverified. Check the original client."
+                    )
+                if item.provider == "claude":
+                    raise PortError(
+                        "Claude session is open. Use its terminal or exit it and retry agp send."
+                    )
+                if not args.get("allow_live", True):
+                    raise PortError(
+                        "Cannot wait on a live Codex thread. Send without --wait or --timeout "
+                        "and use agp inspect --follow."
+                    )
+            elif owner:
                 raise PortError(f"Use managed session {owner}")
-            if op == "adopt":
-                if item.status != "saved":
-                    raise PortError(
-                        "Session is open or ownership is uncertain. Release it in the provider first."
-                    )
-                if not item.summary()["adoptable"]:
-                    raise PortError(
-                        "Native transcript or original working directory is unavailable"
-                    )
-                name = args.get("name")
-                self.check_name(name, self.store.sessions())
-                return self.store.create(
-                    secrets.token_hex(6),
-                    name,
-                    None,
-                    item.provider,
-                    None,
-                    item.cwd,
-                    None,
-                    native_id=item.native_id,
-                    backend=args.get("backend"),
-                )
-        if op == "native_send":
+        if op in ("native_send", "send_ref"):
             check_prompt(args["prompt"])
             return await control(item, args["prompt"])
         return await control(item)
@@ -354,7 +386,7 @@ class Port:
             raise PortError("Daemon stopping")
         if op == "providers":
             return capabilities()
-        if op in ("discover", "inspect", "adopt", "native_send", "native_interrupt"):
+        if op in ("discover", "inspect", "adopt", "send_ref", "native_send", "native_interrupt"):
             if scope is not None:
                 raise PortError("Native sessions are only accessible to the operator")
             return await self.external(op, args)

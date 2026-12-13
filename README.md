@@ -178,14 +178,37 @@ from the final 4 MiB. Pass the JSON page's `cursor` to `--after` to read forward
 Native cursors are byte offsets, separate from managed event numbers.
 With `--follow --json`, each line is an event and `seq` is its cursor.
 
-### Adopt a saved conversation
+### Send to a native ID
 
-Exit the original session first. Look for `saved` and `adoptable: true` in
-`agp discover --all --json`. Adoption records the existing provider ID and
-original working directory. It does not start inference or copy the transcript.
+Use the same command for a managed ID, a name or a provider-prefixed ID.
+For example, set `ref` to a `claude:...` or `codex:...` reference you want to continue.
 
 ```sh
-id=$(agp adopt "$ref" -n inherited)
+agp send "$ref" "Where did we leave off?" --json
+```
+
+| What AGP finds | What happens |
+| --- | --- |
+| Already managed by this port | Send to that session, keeping its backend and turn counter. |
+| Saved conversation with an available workspace | Adopt it with the provider's default backend, then resume it in its original directory. |
+| Open thread loaded on the local Codex daemon | Start a turn or steer the current one through the existing daemon. Requires the `live` extra. |
+| Open Claude Code session, uncertain ownership or an unavailable live thread | Leave ownership unchanged. Use the original client or release the session before sending again. |
+
+For managed turns, including automatic adoption, save the returned `id` and
+`turn` for `agp wait ID --turn N`. Without `--json`, the command prints the
+managed ID. You can also use `--wait` to get the final answer.
+Live Codex replies contain `action` and `turn_id` instead.
+Live sends reject `--wait` and `--timeout` before dispatch. If a live request
+fails, inspect the thread before retrying. AGP never replays it as a resume.
+
+### Choose a name or backend before sending
+
+Explicit adoption is optional. To configure a saved session, find it in
+`agp discover --all --json` with `adoptable: true`. The `adopt` command
+registers it without starting inference or copying the transcript.
+
+```sh
+id=$(agp adopt "$ref" -n inherited --backend protocol)
 agp send "$id" "Where did we leave off?" --wait
 agp attach "$id"
 ```
@@ -196,7 +219,7 @@ still use `agp inspect "$ref"` for earlier messages. Repeating adoption in the
 same port returns the existing managed ID. Closing it releases the registration.
 
 An open or unverified owner blocks adoption. Agent-port checks for an owner
-again before each adopted turn. Keep a single writer per conversation. These
+again before restarting an adopted process. Keep a single writer per conversation. These
 checks cannot prevent a different process from starting at the same instant.
 If a process has a different PID namespace or lacks access to a registry,
 run agent-port on the provider's host. Use the same `CLAUDE_CONFIG_DIR` and
@@ -213,32 +236,38 @@ agp send "$ref" "Focus on the failing test"
 agp interrupt "$ref"
 ```
 
-With a `codex:` reference, `send` starts a turn if idle or steers the current
+With a live external `codex:` reference, `send` starts a turn if idle or steers the current
 turn. It returns an acknowledgement and native turn ID. Observe progress with
 `agp inspect "$ref" --follow`. These calls use the existing server's permissions,
 run outside the managed job pool, and never start another server to take over.
 A writer lock can also belong to a separate client outside that daemon.
 Such threads and open [Claude Code sessions](https://code.claude.com/docs/en/agent-view)
 support observation only. Use their native client for live input, or release
-and adopt them.
+the session and send to the same reference.
 
 ### Native access for agents
 
 ```python
-from agport import Client, Session
+from agport import Client
 
 client = Client()
 for row in client.discover(all=True):
     print(row["id"], row["status"], row["cwd"])
 
-# For an operator-selected, released native reference
+# For an operator-selected native reference
 history = client.inspect(ref, limit=10)
-session = Session.adopt(ref)
+result = client.send(ref, "Summarize what remains")
+if "turn" in result:
+    answer = client.wait(result["id"], turn=result["turn"], timeout=60)
+else:
+    print(result["action"], result["turn_id"])
 ```
 
-`Client.native_send(ref, prompt)` and `Client.native_interrupt(ref)` address
-loaded Codex threads. A trusted external supervisor can use `agp mcp --native`
-to add `discover`, `inspect`, `adopt`, `native_send` and `native_interrupt`.
+Pass `allow_live=False` to `client.send` to require a managed turn.
+`client.native_send(ref, prompt)` and `client.native_interrupt(ref)` address
+only live Codex threads. A trusted external supervisor can use `agp mcp --native`
+to enable native IDs in `send` and add `discover`, `inspect`, `adopt`,
+`native_send` and `native_interrupt`.
 That option grants access to other projects' conversations and control of
 live Codex threads. It's off by default. Managed children never get those
 tools. The dashboard also requires explicit `--native` to include external

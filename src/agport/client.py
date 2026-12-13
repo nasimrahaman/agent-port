@@ -61,6 +61,12 @@ class Client:
     def adopt(self, ref, *, name=None, backend=None):
         return self.call("adopt", session=ref, name=name, backend=backend)
 
+    def send(self, session, prompt, *, allow_live=True):
+        """Return a managed session or, for a live Codex thread, a turn acknowledgement."""
+        if ":" in session:
+            return self.call("send_ref", session=session, prompt=prompt, allow_live=allow_live)
+        return self.call("send", session=session, prompt=prompt)
+
     def native_send(self, ref, prompt):
         return self.call("native_send", session=ref, prompt=prompt)
 
@@ -115,7 +121,7 @@ class Session:
         return self.client.call("show", session=self.id)
 
     def send(self, prompt):
-        row = self.client.call("send", session=self.id, prompt=prompt)
+        row = self.client.send(self.id, prompt)
         self._turn = row["turn"]
         return self._turn
 

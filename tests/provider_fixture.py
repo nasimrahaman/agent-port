@@ -11,7 +11,7 @@ import tty
 
 args = sys.argv
 provider = os.path.basename(args[0])
-native = provider + "-thread"
+native = os.environ.get(f"AGP_FIXTURE_{provider.upper()}_ID", provider + "-thread")
 resume = "--resume" if provider == "claude" else "resume"
 
 

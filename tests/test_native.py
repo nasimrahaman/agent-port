@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -13,8 +14,10 @@ from test_port import cli
 
 from agport import Client, PortError, Session
 from agport.control import command
+from agport.daemon import Port
 from agport.dashboard import activity, snapshot
 from agport.mcp import catalog, invoke
+from agport.native import Native
 
 CLAUDE = "33333333-aaaa-4444-8888-aaaaaaaaaaaa"
 CODEX = "12345678-bbbb-4444-8888-aaaaaaaaaaaa"
@@ -36,12 +39,22 @@ class NativeSessions(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         cl, cx = self.root / "cc", self.root / "codex"
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for provider in ("claude", "codex"):
+            executable = bin_dir / provider
+            shutil.copyfile(Path(__file__).with_name("provider_fixture.py"), executable)
+            executable.chmod(0o700)
         env = patch.dict(
             os.environ,
             CLAUDE_CONFIG_DIR=str(cl),
             CODEX_HOME=str(cx),
             AGP_HOME=str(self.root / "port"),
             AGP_PARENT="",
+            AGP_MAX_JOBS="1",
+            AGP_FIXTURE_CLAUDE_ID=CLAUDE,
+            AGP_FIXTURE_CODEX_ID=CODEX,
+            PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
         )
         env.start()
         self.addCleanup(env.stop)
@@ -118,6 +131,9 @@ class NativeSessions(unittest.TestCase):
         self.assertEqual(self.client.discover(all=True), [])
         with self.assertRaisesRegex(PortError, "open"):
             session.send("must not start")
+        with self.assertRaisesRegex(PortError, "open"):
+            self.client.send("claude:" + CLAUDE, "must not start via alias")
+        self.assertEqual(session.info()["turn"], 0)
         session.close()
         self.assertEqual(len(self.client.discover()), 1)
 
@@ -135,11 +151,103 @@ class NativeSessions(unittest.TestCase):
             rows = list(pool.map(self.client.adopt, [CODEX] * 5))
         self.assertEqual(len({r["id"] for r in rows}), 1)
 
+    def test_send_adopts_and_reuses_saved_session(self):
+        for provider, sid, backend in (("claude", CLAUDE, "exec"), ("codex", CODEX, "protocol")):
+            with self.subTest(provider=provider):
+                ref = f"{provider}:{sid}"
+                prefix = f"{provider}:{sid[:8]}"
+                row = json.loads(cli("send", prefix, "-", "--json", stdin="hello"))
+                self.assertEqual(row["native_id"], sid)
+                self.assertEqual(row["backend"], backend)
+                self.assertEqual(row["cwd"], str(self.root))
+                self.assertEqual(row["turn"], 1)
+                session = Session(row["id"])
+                self.assertEqual(session.wait(timeout=5), "resumed:hello")
+                reply = json.loads(cli("send", ref, "again", "--wait", "-t", "5", "--json"))
+                self.assertEqual(reply["session"], session.id)
+                self.assertEqual(reply["turn"], 2)
+                self.assertEqual(reply["answer"], "resumed:again")
+                self.assertEqual(self.client.adopt(ref)["id"], session.id)
+                self.assertEqual([e["kind"] for e in session.events()].count("adopted"), 1)
+                session.close()
+
+    def test_send_preserves_explicit_adoption(self):
+        ref = "claude:" + CLAUDE
+        session = Session.adopt(ref, name="original", backend="protocol")
+        self.assertEqual(cli("send", ref, "first"), session.id)
+        self.assertEqual(session.wait(timeout=5), "resumed:first")
+        self.assertEqual(Session("original").info()["backend"], "protocol")
+        self.assertEqual(self.client.send(ref, "second")["id"], session.id)
+        self.assertEqual(session.wait(timeout=5), "resumed:second")
+        self.assertEqual(len(self.client.list()), 1)
+
+    def test_send_rejects_unsafe_or_invalid_adoption(self):
+        ref = "claude:" + CLAUDE
+        with self.assertRaisesRegex(PortError, "nonempty"):
+            self.client.send(ref, " ")
+        error = json.loads(cli("send", ref, "no", "--wait", "-t", "-1", "--json", code=1))
+        self.assertIn("nonnegative", error["error"])
+        with self.assertRaisesRegex(PortError, "loaded Codex"):
+            self.client.native_send(ref, "live only")
+        self.live_claude()
+        error = json.loads(cli("send", ref, "no", "--json", code=1))["error"]
+        self.assertIn("Claude session is open", error)
+        self.register.unlink()
+        self.register = self.register.with_name("2000000000.json")
+        self.live_claude(pid=2000000000)
+        with self.assertRaisesRegex(PortError, "unverified"):
+            self.client.send(ref, "no")
+        self.register.unlink()
+        self.transcript.write_text(
+            json.dumps({**self.hello, "cwd": str(self.root / "gone")}) + "\n"
+        )
+        with self.assertRaisesRegex(PortError, "working directory"):
+            self.client.send(ref, "no")
+        self.assertEqual(self.client.list(all=True), [])
+
+    def test_competing_sends_and_full_pool(self):
+        ref = "codex:" + CODEX
+        with ThreadPoolExecutor(2) as pool:
+            results = [pool.submit(self.client.send, ref, "sleep") for _ in range(2)]
+        success, rejected = sorted(results, key=lambda future: future.exception() is not None)
+        session = Session(success.result()["id"])
+        with self.assertRaisesRegex(PortError, "already running"):
+            rejected.result()
+        with self.assertRaisesRegex(PortError, "limit"):
+            self.client.send("claude:" + CLAUDE, "no room")
+        self.assertEqual(len(self.client.list(all=True)), 1)
+        session.interrupt()
+
+    def test_send_native_access_requires_operator_opt_in(self):
+        ref = "codex:" + CODEX
+        args = {"session": ref, "prompt": "resume"}
+        child = Client(parent=Session.create("echo").id)
+        with self.assertRaisesRegex(PortError, "operator"):
+            child.send(ref, "blocked")
+        for client, native in [(self.client, False), (child, True)]:
+            with self.assertRaises(PortError):
+                invoke(client, "send", args, native=native)
+        self.assertEqual(len(self.client.list()), 1)
+        row = invoke(self.client, "send", args, native=True)
+        self.assertEqual(Session(row["id"]).wait(timeout=5), "resumed:resume")
+
+    def test_live_wait_flags_do_not_dispatch(self):
+        self.lock.touch()
+        with self.lock.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for flag in (["--wait"], ["--timeout", "2"]):
+                error = json.loads(cli("send", "codex:" + CODEX, "no", *flag, "--json", code=1))
+                self.assertIn("inspect --follow", error["error"])
+        self.assertEqual(self.client.list(), [])
+
     def test_safe_paths_and_prefixes(self):
         other = self.transcript.with_name(CLAUDE[:-1] + "1.jsonl")
         append(other, {**self.hello, "sessionId": other.stem})
         with self.assertRaisesRegex(PortError, "Ambiguous"):
             self.client.inspect(CLAUDE[:8])
+        with self.assertRaisesRegex(PortError, "Ambiguous"):
+            self.client.send("claude:" + CLAUDE[:8], "no")
+        self.assertEqual(self.client.list(), [])
         with self.assertRaises(PortError):
             self.client.inspect("claude:../../etc/passwd")
         other.unlink()
@@ -296,6 +404,25 @@ class FakeSocket:
 
 
 class LiveControl(unittest.IsolatedAsyncioTestCase):
+    async def test_send_routes_to_live_codex_once_without_adopting(self):
+        with tempfile.TemporaryDirectory() as root:
+            port = Port(Path(root))
+            self.addCleanup(port.store.db.close)
+            item = Native("codex", CODEX, root, 0, status="open")
+            with (
+                patch("agport.daemon.native.resolve", return_value=item),
+                patch("agport.daemon.control") as control,
+            ):
+                control.return_value = {"id": item.ref, "action": "steered", "turn_id": "turn-1"}
+                reply = await port.dispatch("send_ref", session=item.ref, prompt="more")
+                self.assertEqual(reply, control.return_value)
+                control.assert_awaited_once_with(item, "more")
+                control.side_effect = PortError("lost reply")
+                with self.assertRaisesRegex(PortError, "lost reply"):
+                    await port.dispatch("send_ref", session=item.ref, prompt="follow up")
+                self.assertEqual(control.await_count, 2)
+                self.assertEqual(port.store.sessions(True), [])
+
     async def test_native_methods_pin_active_turn(self):
         for state, prompt, method, key in [
             ("active", "more", "turn/steer", "expectedTurnId"),

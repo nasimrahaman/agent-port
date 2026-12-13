@@ -35,13 +35,18 @@ def parser():
     new.add_argument("-m", "--model")
     new.add_argument("--worktree", action="store_true", help="create a Git worktree from HEAD")
     new.add_argument("-p", "--prompt", help="initial prompt, or - for stdin")
-    send = command("send", "start a managed turn or start/steer a live codex:ID", True)
+    send = command("send", "send to a managed session, resume a saved session or steer live Codex")
+    send.add_argument(
+        "session", help="managed ID or name, claude:ID or codex:ID (saved sessions are adopted)"
+    )
     send.add_argument("prompt", help="message, or - for stdin")
     wait = command("wait", "wait for a turn and print its answer", True)
     wait.add_argument("--turn", type=int, help="defaults to the current or most recent turn")
     for p in (new, send, wait):
         if p != wait:
-            p.add_argument("-w", "--wait", action="store_true", help="print the final answer")
+            p.add_argument(
+                "-w", "--wait", action="store_true", help="print the answer for a managed turn"
+            )
         p.add_argument(
             "-t", "--timeout", type=float, help="wait deadline in seconds, leaves turn running"
         )
@@ -206,16 +211,13 @@ def execute(a):
         return output(row if a.json else row["id"], a.json)
     if op == "ls":
         return output(client.list(all=a.all, native=not a.managed and not client.parent), a.json)
-    if op in ("send", "interrupt") and ":" in a.session:
-        if op == "send":
-            if a.wait or a.timeout is not None:
-                raise PortError("Use agp inspect --follow to observe a native turn")
-            prompt = sys.stdin.read() if a.prompt == "-" else a.prompt
-            return output(client.native_send(a.session, prompt), a.json)
+    if op == "interrupt" and ":" in a.session:
         if a.tree:
             raise PortError("Native interrupts target a single turn")
         return output(client.native_interrupt(a.session), a.json)
     if op in ("new", "send", "wait"):
+        if a.timeout is not None and a.timeout < 0:
+            raise PortError("Timeout must be nonnegative")
         if op != "wait":
             prompt = sys.stdin.read() if a.prompt == "-" else a.prompt
             if op == "new":
@@ -231,7 +233,9 @@ def execute(a):
                     backend=a.backend,
                 )
             else:
-                row = client.call("send", **args, prompt=prompt)
+                row = client.send(a.session, prompt, allow_live=not a.wait and a.timeout is None)
+                if "turn_id" in row:
+                    return output(row, a.json)
             if not a.wait:
                 output(row if a.json else row["id"], a.json)
                 return 0
