@@ -30,10 +30,12 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-**Upgrading to 0.2.1** — Let managed turns finish, run `agp stop`, then
-`python -m pip install --upgrade agport`. The next command starts the updated
-daemon. `agp ls` now includes open external sessions. Scripts that expect
-only managed sessions should use `agp ls --managed --json`.
+**Upgrading to 0.3.0** — Let managed turns finish, run `agp stop`, then
+`python -m pip install --upgrade agport`. Run `agp overview --json` to
+start the updated daemon and check progress across sessions. Use
+`agp search "phrase"` to find previous conversations and `agp report`
+inside managed agents to flag blockers or request input. Add `--managed`
+to `ls`, `overview` or `search` to exclude external sessions.
 
 The first session starts the daemon. The built-in `echo` provider returns its input
 locally so you can test the whole path without signing in or spending tokens.
