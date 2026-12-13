@@ -36,7 +36,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          python -m pip install --no-deps dist/*.whl
+          python -m pip install dist/*.whl
+          python -m pip check
           version=$(python -c 'from importlib.metadata import version; print(version("agport"))')
           if [[ "${RELEASE_TAG#agport-}" != "v$version" ]]; then
             echo "Expected tag v$version or agport-v$version for this wheel, got $RELEASE_TAG" >&2

@@ -3,6 +3,9 @@
 import asyncio
 import json
 
+from websockets.asyncio.client import unix_connect
+from websockets.exceptions import WebSocketException
+
 from . import __version__
 from .common import MAX_FRAME, PortError
 from .native import provider_home
@@ -59,11 +62,6 @@ async def control(item, prompt=None):
         raise PortError(
             "Live control requires a loaded Codex thread. For a saved session, use agp adopt."
         )
-    try:
-        from websockets.asyncio.client import unix_connect
-        from websockets.exceptions import WebSocketException
-    except ImportError as e:
-        raise PortError("Install agport[live] and restart agp for live Codex control") from e
     path = provider_home("codex") / "app-server-control" / "app-server-control.sock"
     try:
         async with unix_connect(

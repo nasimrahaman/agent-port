@@ -5,7 +5,7 @@ the answer from a different process. Agents can do the same for their own childr
 
 `agp` is a local Python daemon with a CLI, a Python client, a stdio MCP server,
 and a read-only dashboard. It runs Claude Code and Codex through their native
-interfaces. The core has no runtime dependencies outside Python.
+interfaces. The standard installation includes `websockets` for live Codex control.
 
 ## Try it in a minute
 
@@ -25,6 +25,11 @@ agp send scout "second turn" --wait
 agp logs scout
 agp close scout
 ```
+
+**Upgrading to 0.2.1** — Let managed turns finish, run `agp stop`, then
+`python -m pip install --upgrade agport`. The next command starts the updated
+daemon. `agp ls` now includes open external sessions. Scripts that expect
+only managed sessions should use `agp ls --managed --json`.
 
 The first session starts the daemon. The built-in `echo` provider returns its input
 locally so you can test the whole path without signing in or spending tokens.
@@ -192,7 +197,7 @@ agp send "$ref" "Where did we leave off?" --json
 | Already managed by this port | Send to that session, keeping its backend and turn counter. |
 | Saved conversation with an available workspace | Adopt it with the provider's default backend, then resume it in its original directory. |
 | Open Claude Code session with a local inbox | Post a peer message to the running process. No adoption or second Claude process. |
-| Open thread loaded on the local Codex daemon | Start a turn or steer the current one through the existing daemon. Requires the `live` extra. |
+| Open thread loaded on the local Codex daemon | Start a turn or steer the current one through the existing daemon. |
 | Uncertain ownership or unavailable live input | Leave ownership unchanged. Check the original client. |
 
 For managed turns, including automatic adoption, save the returned `id` and
@@ -264,11 +269,10 @@ run agent-port on the provider's host. Use the same `CLAUDE_CONFIG_DIR` and
 
 ### Control a loaded Codex thread
 
-For an open thread on the local [Codex app-server](https://learn.chatgpt.com/docs/app-server),
-install the optional WebSocket client in the daemon's environment.
+Use a `codex:` ID for a thread loaded on the local
+[Codex app-server](https://learn.chatgpt.com/docs/app-server).
 
 ```sh
-python -m pip install 'agport[live]'
 agp send "$ref" "Focus on the failing test"
 agp interrupt "$ref"
 ```
