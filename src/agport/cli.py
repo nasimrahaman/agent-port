@@ -45,9 +45,9 @@ def parser():
         p.add_argument(
             "-t", "--timeout", type=float, help="wait deadline in seconds, leaves turn running"
         )
-    command("ls", "list sessions").add_argument(
-        "-a", "--all", action="store_true", help="include closed and open external sessions"
-    )
+    ls = command("ls", "list open managed and external Claude Code and Codex sessions")
+    ls.add_argument("--managed", action="store_true", help="only show sessions managed by agp")
+    ls.add_argument("-a", "--all", action="store_true", help="also include closed managed sessions")
     discover = command("discover", "list local Claude Code and Codex sessions outside agp")
     discover.add_argument("--provider", choices=("claude", "codex"))
     discover.add_argument("-a", "--all", action="store_true", help="also show saved conversations")
@@ -205,7 +205,7 @@ def execute(a):
         row = client.adopt(a.session, name=a.name, backend=a.backend)
         return output(row if a.json else row["id"], a.json)
     if op == "ls":
-        return output(client.list(all=a.all, native=a.all and not client.parent), a.json)
+        return output(client.list(all=a.all, native=not a.managed and not client.parent), a.json)
     if op in ("send", "interrupt") and ":" in a.session:
         if op == "send":
             if a.wait or a.timeout is not None:

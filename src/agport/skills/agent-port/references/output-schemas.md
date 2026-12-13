@@ -7,7 +7,7 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | Operation | JSON result |
 | --- | --- |
 | `new`, `send` without `--wait` and `show`, `adopt`, `interrupt`, `close` | Session object. Save `id` and `turn` on dispatch. |
-| `ls` | Array of sessions. Operator `ls --all` may also include native records. |
+| `ls` | Array of managed sessions followed by native records for operators. Use `--managed` for managed records only. Add `--all` to include closed managed sessions. |
 | `wait`, `new --wait`, `send --wait` | Turn object. Save `session` and `turn`. |
 | `logs`, MCP `events` | Array of events, oldest first within the page. |
 | `attach`, `inspect --follow` | One JSON event per line. |

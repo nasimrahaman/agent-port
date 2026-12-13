@@ -3,13 +3,13 @@
 import fcntl
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
+
+from test_port import cli
 
 from agport import Client, PortError, Session
 from agport.control import command
@@ -228,21 +228,53 @@ class NativeSessions(unittest.TestCase):
             with self.assertRaisesRegex(PortError, "operator"):
                 child.call(op, session=CLAUDE)
 
+    def test_ls_filters(self):
+        active = Session.create("echo")
+        closed = Session.create("echo")
+        closed.close()
+        self.live_claude()
+        self.lock.touch()
+        with self.lock.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            visible = [active.id, "claude:" + CLAUDE, "codex:" + CODEX]
+            for flags, expected in [
+                ([], visible),
+                (["--managed"], [active.id]),
+                (["-a"], [*visible, closed.id]),
+                (["--all", "--managed"], [active.id, closed.id]),
+            ]:
+                with self.subTest(flags=flags):
+                    rows = json.loads(cli("ls", *flags, "--json"))
+                    self.assertCountEqual([row["id"] for row in rows], expected)
+            table = cli("ls").splitlines()[1:]
+            self.assertCountEqual([line.split()[0] for line in table], visible)
+        # A saved transcript alone does not belong in either listing.
+        self.register.unlink()
+        self.assertEqual(json.loads(cli("ls", "--json")), self.client.list())
+        self.assertEqual(json.loads(cli("ls", "-a", "--json")), self.client.list(all=True))
+
+    def test_ls_child_scope(self):
+        self.live_claude()
+        root = Session.create("echo")
+        child = root.spawn("echo")
+        with patch.dict(os.environ, AGP_PARENT=root.id):
+            for flags in ([], ["--all"], ["--managed"]):
+                rows = json.loads(cli("ls", *flags, "--json"))
+                self.assertEqual([row["id"] for row in rows], [child.id])
+
     def test_cli(self):
         def run(*args):
-            return json.loads(
-                subprocess.check_output(
-                    [sys.executable, "-m", "agport", *args, "--json"], timeout=10
-                )
-            )
+            return json.loads(cli(*args, "--json"))
 
         self.live_claude()
         ref = run("discover")[0]["id"]
-        self.assertEqual(run("ls", "--all")[0]["id"], ref)
+        self.assertEqual(run("ls")[0]["id"], ref)
         self.assertEqual(run("inspect", ref)["events"][0]["text"], "hi")
         self.register.unlink()
         self.assertEqual(run("adopt", ref, "-n", "test")["native_id"], CLAUDE)
         self.assertEqual(run("show", "test")["native_id"], CLAUDE)
+        self.live_claude()
+        self.assertEqual(run("ls"), self.client.list())
 
 
 class FakeSocket:

@@ -77,12 +77,12 @@ agp attach pair --interactive
 Agent-port owns the process group, turn numbers, scheduling and journal for
 all three modes. The first prompt starts the process. Choose the backend once
 with `new` or `adopt`. The built-in `echo` provider runs in-process and accepts
-only `exec`. External sessions remain separate under `discover` and `inspect`.
+only `exec`. Listing external sessions does not put them under AGP control.
 
 Use `protocol` for a long conversation with structured tool events and
 `exec` for occasional jobs. Both use the providers' programmatic interfaces.
 For interactive workflows, choose `pty` and use the same `send`, `wait`,
-`interrupt` and `close` commands. `show --json` and `ls --json` include the
+`interrupt` and `close` commands. `show --json` and `ls --managed --json` include the
 backend and current provider PID when resident. Treat the session ID as the
 stable handle.
 
@@ -145,15 +145,23 @@ You can start agents as usual in their own terminals. On the same host and
 under the same OS account, run
 
 ```sh
-agp discover                      # open native sessions outside this port
-agp ls --all                      # managed, closed and open external sessions
+agp ls                            # open managed and external sessions
+agp ls --managed                  # only open sessions managed by this port
+agp ls --all                      # also include closed managed sessions
+agp discover                      # only open native sessions outside this port
 agp discover --all --json         # include saved native conversations
 agp discover --provider claude
 agp dashboard --native            # opt in to observing open native sessions
 ```
 
-Copy an ID from discovery. Native references have a provider prefix, such
-as `claude:...` or `codex:...`. A unique prefix of the UUID (at least six
+For scripts that expect managed fields like `turn` and `backend`, use
+`agp ls --managed --json`. Add `-a` to include closed sessions. Managed
+agents can only list their descendants. Python's `Client().list()` and MCP
+`list` still return managed sessions by default. Operators can use
+`Client().list(native=True)` for the same view as `agp ls`.
+
+Copy a native ID from `agp ls` or `agp discover`. Look for the provider prefix
+`claude:` or `codex:`. A unique prefix of the UUID (at least six
 characters) also works after the colon. For example, with your own ID in
 `ref`, you can read the transcript without sending a message.
 
@@ -252,7 +260,7 @@ CLIs configured.
 agp new codex -n lead -p 'Use the agp MCP tools to create a Claude child.
 Ask it to review the last commit for compatibility problems without editing.
 Wait for the result, check the most important claim yourself and report back.'
-agp ls --json
+agp ls --managed --json
 agp wait lead
 ```
 
@@ -294,7 +302,9 @@ also accept `AGP_PARENT` for tools invoked by a supervised process.
 from agport import Session, TurnError
 
 lead = Session.create("codex", backend="protocol")
-reviewer = lead.spawn("claude", backend="exec", prompt="Read the tests and identify one missing case.")
+reviewer = lead.spawn(
+    "claude", backend="exec", prompt="Read the tests and identify one missing case."
+)
 print(reviewer.id)  # save this to reconnect later
 
 try:
@@ -325,7 +335,9 @@ for event in reviewer.events(after=0, follow=True):
 
 | Command | Behavior |
 | --- | --- |
-| `agp ls -a` | Include closed sessions and open native sessions. |
+| `agp ls` | List open managed sessions and open local Claude Code and Codex sessions. |
+| `agp ls --managed` | Limit the list to sessions managed by this port. |
+| `agp ls -a` | Include closed managed sessions. Works with `--managed`. |
 | `agp show ID` | Print IDs, provider, backend, process ID, model override, parent, workspace and latest state. |
 | `agp send ID - --wait` | Read a prompt from stdin and print the final answer. |
 | `agp wait ID --turn 2 --json` | Read a particular turn, even after later turns finish. |

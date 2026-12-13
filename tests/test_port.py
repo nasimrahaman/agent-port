@@ -50,6 +50,8 @@ class PortTestCase(unittest.TestCase):
             {
                 "AGP_HOME": str(self.home),
                 "AGP_PARENT": "",
+                "CLAUDE_CONFIG_DIR": str(self.root / "claude-home"),
+                "CODEX_HOME": str(self.root / "codex-home"),
                 "AGP_MAX_CHILDREN": "3",
                 "AGP_MAX_DEPTH": "2",
                 "AGP_MAX_JOBS": "8",

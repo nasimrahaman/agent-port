@@ -2,7 +2,7 @@
 
 ## Managed conversations
 
-Start with `agp ls --json`. Match the task, provider, parent and workspace. Check the latest answer or a few relevant events before assuming the label still describes the job. A session is an ongoing conversation. A turn is one prompt and its outcome.
+Start with `agp ls --managed --json`. Match the task, provider, parent and workspace. Check the latest answer or a few relevant events before assuming the label still describes the job. A session is an ongoing conversation. A turn is one prompt and its outcome.
 
 | Observed state | Next action |
 | --- | --- |

@@ -20,7 +20,7 @@ agp close "$id"
 | CLI | MCP equivalent | Use |
 | --- | --- | --- |
 | `agp providers --json` | `providers()` | Check defaults, installed CLIs and backend capabilities. |
-| `agp ls --json` | `list()` | Find open managed sessions, including finished turns. |
+| `agp ls --managed --json` | `list()` | Find open managed sessions, including finished turns. |
 | `agp show ID --json` | `show(session=ID)` | Check parent, workspace and latest turn. |
 | `agp new codex --worktree -p "task" --json` | `new(provider="codex", worktree=true, prompt="task")` | Create and start. Omit the prompt to create an idle session. |
 | `agp send ID "task" --json` | `send(session=ID, prompt="task")` | Continue an existing conversation. |
@@ -38,7 +38,7 @@ MCP examples use named arguments. Send a JSON object such as `{"session":"abc123
 - Read a multiline prompt with `agp new claude -p -` or `agp send ID -` from stdin. Prompts must contain non-whitespace text and fit in 250,000 characters.
 - Use `--wait` on managed `new` or `send` to print the answer, or the turn record with `--json`. For long jobs, dispatch with `--json` first and save the returned ID and turn before calling `wait`. A timeout alone gives no structured session ID.
 - `agp attach ID --after SEQ --json` follows events across turns. Ctrl-C detaches. Prefer bounded reads in automation.
-- `agp ls --all` includes archives and, for operators, open native sessions. MCP `list(all=true)` includes managed archives only. Native discovery and adoption are covered in the lifecycle reference.
+- For operators, `agp ls` and Python `Client().list(native=True)` also include open native sessions. Add `-a` or `--all` to either CLI listing to include closed managed sessions. MCP `list(all=true)` includes open and closed managed sessions. Managed agents can only list descendants.
 
 ## Python
 
