@@ -84,6 +84,10 @@ Reconnect with `Session(id_or_name)`. A handle remembers its last submitted turn
 
 ## Operator commands
 
+Use `agp wait REF --timeout 120 --json` to read the current or most recent external turn without adopting it. Add `--next` for the first new completion or `--after BYTE` to start at an earlier inspect cursor. Pin a native Codex turn with `--turn-id ID`. Python equivalents are `Client().wait(ref, timeout=120)` with optional `next=True`, `after=cursor` or `turn_id=tid`. MCP `wait` accepts native references only with `agp mcp --native`. After a `running` response, continue with the returned `after` and any `turn_id`. Repeating `next=true` would skip intervening replies.
+
+Use `agp send REF "task" --wait --timeout 120 --json` or `Client().send(ref, prompt, wait=True, timeout=120)` to send once and collect a result. Verify Claude replies with `inspect` if attribution matters. On timeout, check the session before retrying. Never repeat a send just to poll.
+
 Use `agp send REF "task" --json` with a `claude:` or `codex:` ID. Python `Client().send(ref, prompt)` and MCP `send` with `agp mcp --native` follow the same rules. Saved conversations become managed sessions automatically. Use `agp adopt REF -n NAME --backend MODE` first for explicit configuration. A live Codex send returns an acknowledgement. Open Claude sessions receive peer messages via their inbox. Check live replies with `agp inspect REF --follow`.
 
 Only when explicitly requested, use `agp send claude:ID "short message" --tmux` for direct user input into an idle Linux tmux pane. This presses Enter. It is unavailable through MCP. Never retry an uncertain post through tmux.

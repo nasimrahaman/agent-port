@@ -172,6 +172,12 @@ def catalog(client, *, native=False):
                 "Managed sends return id and turn. Live Codex returns action and turn_id. "
                 "Claude inbox posts are unconfirmed. Inspect before retrying."
             )
+        if name == "wait" and native and not client.parent:
+            description += (
+                " For external sessions pass a provider-prefixed ID. Pin Codex with turn_id."
+                " Use next for a fresh completion, then continue with the returned after cursor."
+            )
+            fields = {**fields, "turn_id": TEXT, "next": BOOL, "after": NUMBER}
         if name == "new" and not client.parent:
             fields = {
                 **fields,
@@ -217,6 +223,19 @@ def invoke(client, name, args, *, native=False):
             raise PortError("Sending to native IDs requires an operator running agp mcp --native")
         return client.send(**args)
     if name == "wait":
+        if ":" in args["session"]:
+            if not native or client.parent:
+                raise PortError(
+                    "Waiting on native IDs requires an operator running agp mcp --native"
+                )
+            if "turn" in args:
+                raise PortError("Use turn_id for native Codex sessions")
+            record = client.call("native_wait", **args)
+            record.pop("file_id", None)
+            record.pop("busy", None)
+            return record
+        if {"next", "after", "turn_id"} & args.keys():
+            raise PortError("next, after and turn_id require a native reference")
         record = client.call(name, **{"timeout": LONG_POLL, **args})
         record.pop("prompt", None)
         return record

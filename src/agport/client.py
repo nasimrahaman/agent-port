@@ -1,11 +1,29 @@
-"""Synchronous SDK. Sending a turn never waits for the model."""
+"""Synchronous SDK. Sending a turn returns immediately unless wait=True."""
 
+import math
 import os
 import time
 from pathlib import Path
 
 from .common import LONG_POLL, OVERVIEW_BYTES, PortError, TurnError
 from .transport import request
+
+
+class NativeWaitTimeout(TimeoutError):
+    """Keep the original dispatch acknowledgement when observation times out."""
+
+    def __init__(self, result):
+        hint = f" --turn-id {result['turn_id']}" if result["turn_id"] else ""
+        super().__init__(
+            f"No matching final reply from {result['session']}{hint}. Inspect before resending."
+        )
+        self.record = {
+            "session": result["session"],
+            "turn_id": result["turn_id"],
+            "after": result["after"],
+            "status": "timeout",
+            "error": str(self),
+        }
 
 
 class Client:
@@ -105,15 +123,41 @@ class Client:
     def adopt(self, ref, *, name=None, backend=None):
         return self.call("adopt", session=ref, name=name, backend=backend)
 
-    def send(self, session, prompt, *, allow_live=True, tmux=False):
-        """Return a managed session or a live transport result. Never replay a live send."""
+    def send(self, session, prompt, *, allow_live=True, tmux=False, wait=False, timeout=None):
+        """Dispatch once. With wait=True collect the resulting managed or external turn."""
+        if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
+            raise ValueError("timeout must be finite and nonnegative")
+        if timeout is not None and not wait:
+            allow_live = False
         if tmux:
             if not allow_live or not session.startswith("claude:"):
-                raise PortError("--tmux requires a live claude:ID without --wait or --timeout")
-            return self.call("send_tmux", session=session, prompt=prompt)
-        if ":" in session:
-            return self.call("send_ref", session=session, prompt=prompt, allow_live=allow_live)
-        return self.call("send", session=session, prompt=prompt)
+                raise PortError("--tmux requires a live claude:ID. Use --wait with --timeout.")
+            row = self.call("send_tmux", session=session, prompt=prompt, watch=wait)
+        elif ":" in session:
+            row = self.call(
+                "send_ref", session=session, prompt=prompt, allow_live=allow_live, watch=wait
+            )
+        else:
+            row = self.call("send", session=session, prompt=prompt)
+        if not wait:
+            return row
+        if "action" not in row:
+            return self.wait(row["id"], turn=row["turn"], timeout=timeout)
+        if "watch" not in row:
+            raise PortError(
+                "Live dispatch acknowledged by an older daemon. Inspect before retrying."
+            )
+        anchor = row.pop("watch")
+        if row["action"] == "posted":
+            anchor["expect"] = prompt
+        else:
+            anchor["turn_id"] = row["turn_id"]
+        try:
+            result = self._native_wait(row["id"], timeout, **anchor)
+        except NativeWaitTimeout as exc:
+            exc.record.update(row)
+            raise
+        return {**row, **result}
 
     def native_send(self, ref, prompt):
         return self.call("native_send", session=ref, prompt=prompt)
@@ -121,10 +165,36 @@ class Client:
     def native_interrupt(self, ref):
         return self.call("native_interrupt", session=ref)
 
-    def wait(self, session, turn=None, timeout=None):
-        """Return the exact turn record, including failed/interrupted outcomes."""
-        if timeout is not None and timeout < 0:
-            raise ValueError("timeout must be nonnegative")
+    def _native_wait(self, session, timeout, **args):
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        while True:
+            delay = (
+                LONG_POLL
+                if deadline is None
+                else min(LONG_POLL, max(0, deadline - time.monotonic()))
+            )
+            result = self.call("native_wait", session=session, timeout=delay, **args)
+            if result["status"] != "running":
+                return result
+            session = result["session"]
+            if deadline is not None and time.monotonic() >= deadline:
+                raise NativeWaitTimeout(result)
+            args.pop("next", None)
+            for key in ("turn_id", "after", "file_id"):
+                args[key] = result[key]
+            if "expect" not in args:
+                args["busy"] = result["busy"]
+
+    def wait(self, session, turn=None, timeout=None, *, next=False, turn_id=None, after=None):
+        """Return a managed turn or observe a provider-prefixed transcript without adopting."""
+        if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
+            raise ValueError("timeout must be finite and nonnegative")
+        if ":" in session:
+            if turn is not None:
+                raise PortError("--turn is for managed sessions. Use --turn-id for Codex.")
+            return self._native_wait(session, timeout, next=next, turn_id=turn_id, after=after)
+        if next or turn_id is not None or after is not None:
+            raise PortError("--next, --after and --turn-id require a native reference")
         deadline = time.monotonic() + timeout if timeout is not None else None
         while True:
             delay = (

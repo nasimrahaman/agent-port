@@ -11,7 +11,7 @@ import secrets
 import signal
 from pathlib import Path
 
-from . import claude_live, native, providers, transport
+from . import claude_live, native, native_wait, providers, transport
 from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
 from .overview import overview, report
@@ -331,6 +331,8 @@ class Port:
         )
 
     async def external(self, op, args):
+        if op == "native_wait":
+            return await native_wait.wait(**args)
         if op == "discover":
             rows = await asyncio.to_thread(
                 native.scan, args.get("provider"), saved=args.get("all", False)
@@ -372,24 +374,28 @@ class Port:
                     )
                 if not args.get("allow_live", True):
                     raise PortError(
-                        "Cannot wait on an external live session. Send without --wait or --timeout "
-                        "and use agp inspect --follow."
+                        "Live dispatch disabled. Use --wait with --timeout or agp inspect --follow."
                     )
             elif owner:
                 raise PortError(f"Use managed session {owner}")
             if op != "native_interrupt":
                 check_prompt(args["prompt"])
+            anchor = native_wait.capture(item) if args.get("watch") else None
             post = op == "send_tmux" or (item.provider == "claude" and op != "native_interrupt")
             if post:
                 self.posting.add(item.ref)
         if post:
             try:
-                return await asyncio.to_thread(
+                result = await asyncio.to_thread(
                     claude_live.send, item, args["prompt"], tmux=op == "send_tmux"
                 )
             finally:
                 self.posting.discard(item.ref)
-        return await control(item, args["prompt"] if op != "native_interrupt" else None)
+        else:
+            result = await control(item, args["prompt"] if op != "native_interrupt" else None)
+        if anchor is not None:
+            result["watch"] = anchor
+        return result
 
     async def dispatch(self, op, scope=None, **args):
         if self.stopping.is_set():
@@ -404,6 +410,7 @@ class Port:
             "send_tmux",
             "native_send",
             "native_interrupt",
+            "native_wait",
         ):
             if scope is not None:
                 raise PortError("Native sessions are only accessible to the operator")

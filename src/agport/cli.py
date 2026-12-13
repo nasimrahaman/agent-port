@@ -2,11 +2,12 @@
 
 import argparse
 import json
+import math
 import sys
 import time
 
 from . import __version__
-from .client import Client, Session
+from .client import Client, NativeWaitTimeout, Session
 from .common import BACKENDS, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
 from .prime import SKILL_DIR, TOPICS, guide
 from .skill import SKILL_PROVIDERS, manage
@@ -55,11 +56,15 @@ def parser():
         help="paste into an idle external Claude tmux pane and press Enter",
     )
     wait = command("wait", "wait for a turn and print its answer", True)
-    wait.add_argument("--turn", type=int, help="defaults to the current or most recent turn")
+    target = wait.add_mutually_exclusive_group()
+    target.add_argument("--turn", type=int, help="managed turn number (default current or latest)")
+    target.add_argument("--turn-id", help="pin a specific native Codex turn")
+    target.add_argument("--next", action="store_true", help="wait for a new native completion")
+    wait.add_argument("--after", type=int, help="wait from a native transcript byte cursor")
     for p in (new, send, wait):
         if p != wait:
             p.add_argument(
-                "-w", "--wait", action="store_true", help="print the answer for a managed turn"
+                "-w", "--wait", action="store_true", help="wait for the reply and print it"
             )
         p.add_argument(
             "-t", "--timeout", type=float, help="wait deadline in seconds, leaves turn running"
@@ -356,8 +361,8 @@ def execute(a):
             raise PortError("Native interrupts target a single turn")
         return output(client.native_interrupt(a.session), a.json)
     if op in ("new", "send", "wait"):
-        if a.timeout is not None and a.timeout < 0:
-            raise PortError("Timeout must be nonnegative")
+        if a.timeout is not None and (not math.isfinite(a.timeout) or a.timeout < 0):
+            raise PortError("Timeout must be finite and nonnegative")
         if op != "wait":
             prompt = sys.stdin.read() if a.prompt == "-" else a.prompt
             if op == "new":
@@ -374,22 +379,37 @@ def execute(a):
                 )
             else:
                 row = client.send(
-                    a.session, prompt, allow_live=not a.wait and a.timeout is None, tmux=a.tmux
+                    a.session,
+                    prompt,
+                    tmux=a.tmux,
+                    wait=a.wait,
+                    timeout=a.timeout,
                 )
-                if "action" in row:
+                if "action" in row and not a.wait:
                     return output(row, a.json)
             if not a.wait:
                 output(row if a.json else row["id"], a.json)
                 return 0
-            args = {"session": row["id"], "turn": row["turn"]}
+            result = row if op == "send" else client.wait(row["id"], row["turn"], a.timeout)
         else:
-            args["turn"] = a.turn
-        result = client.wait(**args, timeout=a.timeout)
+            result = client.wait(
+                a.session,
+                a.turn,
+                a.timeout,
+                next=a.next,
+                turn_id=a.turn_id,
+                after=a.after,
+            )
         if a.json:
             output(result, True)
         elif result["status"] != "completed":
             print(result["error"], file=sys.stderr)
         else:
+            if result.get("attribution") == "inferred":
+                print(
+                    "agp: Claude reply inferred from transcript. Delivery unconfirmed.",
+                    file=sys.stderr,
+                )
             print(result["answer"])
         return int(result["status"] != "completed")
     if op in ("logs", "attach"):
@@ -416,7 +436,7 @@ def main():
         sys.exit(execute(args))
     except (PortError, TimeoutError, ValueError, OSError) as exc:
         if getattr(args, "json", False):
-            output({"error": str(exc)}, True)
+            output(exc.record if isinstance(exc, NativeWaitTimeout) else {"error": str(exc)}, True)
         else:
             print(f"agp: {exc}", file=sys.stderr)
         sys.exit(124 if isinstance(exc, TimeoutError) else 1)

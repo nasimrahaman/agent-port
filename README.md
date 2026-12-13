@@ -298,6 +298,30 @@ from the final 4 MiB. Pass the JSON page's `cursor` to `--after` to read forward
 Native cursors are byte offsets, separate from managed event numbers.
 With `--follow --json`, each line is an event and `seq` is its cursor.
 
+### Wait for an external reply
+
+Use the provider-prefixed ID from `agp ls` or `agp discover --all`. These
+waits only read local transcripts. They leave the original client in control
+and never adopt a session, send a prompt or start a provider.
+
+```sh
+agp wait "$ref" -t 120                    # current turn or latest recorded result
+agp wait "$ref" --next -t 120 --json      # first completion after the wait starts
+agp wait "$ref" --after "$cursor" -t 120  # first completion after an inspect cursor
+agp wait "$codex_ref" --turn-id "$turn_id" --json
+```
+
+By default the CLI prints the final answer. In JSON, check `status`, `answer`,
+`error`, `attribution` and `evidence`. A native Codex `turn_id` is a string.
+Managed turns still use numeric `--turn N`. A saved conversation with no
+matching result returns an error. Use `--next` to wait for future activity.
+
+Use a timeout when the provider may buffer its transcript or require user
+input. Exit 124 leaves work running. With `--json`, keep the returned
+`turn_id` or `after` for another read. A byte cursor selects a position in
+the transcript, so verify who sent the prompt if several people or agents
+share the session. Inspect an uncertain result before sending anything else.
+
 ### Send to a native ID
 
 Use the same command for a managed ID, a name or a provider-prefixed ID.
@@ -319,8 +343,24 @@ For managed turns, including automatic adoption, save the returned `id` and
 `turn` for `agp wait ID --turn N`. Without `--json`, the command prints the
 managed ID. You can also use `--wait` to get the final answer.
 Live Codex replies contain `action` and `turn_id`. Live Claude returns a posting result.
-Live sends reject `--wait` and `--timeout` before dispatch. If a live request
-fails, inspect the thread before retrying. AGP never replays it as a resume.
+To post once and collect a reply in the same command, run
+
+```sh
+agp send "$ref" "Summarize what remains" --wait --timeout 120 --json
+```
+
+AGP saves the transcript position before sending so fast replies are visible.
+Live sends require `--wait` when you give a timeout. AGP never replays a send.
+
+- **Codex** uses the turn ID returned by the existing daemon. A steered turn
+  can include work that began before your prompt. AGP returns the turn's
+  final message and reports interruptions separately.
+- **Claude** exposes no peer delivery receipt. AGP looks for a new visible
+  reply with `end_turn`, or a new answer followed by a busy-to-idle
+  transition. For an already busy inbox, it also requires a matching prompt
+  or peer record. A missing match can time out. Attribution is always
+  `inferred` with `confirmed: false` for a live Claude send. Check the original
+  session when several messages may be in flight.
 
 ### Message a running Claude session
 
@@ -419,12 +459,15 @@ else:
     print(result["action"], result["transport"], result["confirmed"])
 ```
 
+Use `client.wait(ref, timeout=120)` for a read-only wait. Optional selectors
+include `next=True`, `after=cursor` and `turn_id=codex_turn_id`. To send and
+collect a result, use `client.send(ref, prompt, wait=True, timeout=120)`.
 Pass `allow_live=False` to `client.send` to require a managed turn.
 `client.native_send(ref, prompt)` targets an open Claude inbox or live Codex thread
 without adopting. `client.native_interrupt(ref)` targets live Codex only.
 `client.send(ref, prompt, tmux=True)` selects direct terminal input for Claude.
 A trusted external supervisor can use `agp mcp --native`
-to include native history in `search`, enable native IDs in `send` and add `discover`, `inspect`, `adopt`,
+to include native history in `search`, enable native IDs in `send` and `wait` and add `discover`, `inspect`, `adopt`,
 `native_send` and `native_interrupt`.
 That option grants access to other projects' conversations, Claude inboxes and
 live Codex threads. MCP does not expose tmux input. Native access is off by default.
@@ -478,7 +521,7 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |
 | `search` | Find a literal `query` in visible prompts and replies. Filter by `provider`, `cwd`, `since`, `open` and `limit`. |
 | `send` | Submit a `prompt` to a `session`. Save the returned `turn`. |
-| `wait` | Pass `session` and `turn`. Wait up to 15 seconds per call. Call again if the status is `running`. |
+| `wait` | Pass `session` and managed `turn`. With `--native`, use a native ID and optional `turn_id`, `next` or `after`. On `running`, repeat with the returned cursor and turn ID if present. |
 | `events` | Read a page from `session`. Pass the last `seq` as `after` to continue. |
 | `diff` | Read Git status and tracked changes against HEAD, up to 250,000 characters. |
 | `interrupt` | Cancel a turn. Add `tree: true` to include descendants. |

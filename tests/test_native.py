@@ -34,7 +34,7 @@ def event(kind, **fields):
     return {"type": "event_msg", "payload": {"type": kind, **fields}}
 
 
-class NativeSessions(unittest.TestCase):
+class NativeCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -92,6 +92,8 @@ class NativeSessions(unittest.TestCase):
             )
         )
 
+
+class NativeSessions(NativeCase):
     def test_overview_activity_evidence_and_native_scope(self):
         self.live_claude()
         append(
@@ -438,9 +440,13 @@ class NativeSessions(unittest.TestCase):
         with self.assertRaisesRegex(PortError, "--tmux"):
             self.client.send("codex:" + CODEX, "no", tmux=True)
         self.live_claude(tmux="test:@1.%3")
-        for flag in (["--wait"], ["--timeout", "2"], ["--tmux", "--wait"]):
+        for flag, reason in [
+            (["--wait"], "no supported inbox"),
+            (["--timeout", "2"], "--wait"),
+            (["--tmux", "--wait"], "idle"),
+        ]:
             error = json.loads(cli("send", ref, "no", *flag, "--json", code=1))
-            self.assertIn("--wait", error["error"])
+            self.assertIn(reason, error["error"])
         with self.assertRaisesRegex(PortError, "idle"):
             self.client.send(ref, "no", tmux=True)
         with self.assertRaisesRegex(PortError, "no supported inbox"):
@@ -482,13 +488,14 @@ class NativeSessions(unittest.TestCase):
         row = invoke(self.client, "send", args, native=True)
         self.assertEqual(Session(row["id"]).wait(timeout=5), "resumed:resume")
 
-    def test_live_wait_flags_do_not_dispatch(self):
+    def test_live_timeout_without_wait_does_not_dispatch(self):
         self.lock.touch()
         with self.lock.open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            for flag in (["--wait"], ["--timeout", "2"]):
-                error = json.loads(cli("send", "codex:" + CODEX, "no", *flag, "--json", code=1))
-                self.assertIn("inspect --follow", error["error"])
+            error = json.loads(
+                cli("send", "codex:" + CODEX, "no", "--timeout", "2", "--json", code=1)
+            )
+            self.assertIn("--wait", error["error"])
         self.assertEqual(self.client.list(), [])
 
     def test_safe_paths_and_prefixes(self):

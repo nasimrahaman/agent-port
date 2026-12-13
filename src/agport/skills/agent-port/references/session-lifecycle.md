@@ -30,7 +30,9 @@ Use these operations only in the operator's scope. Injected tools can manage des
 
 Keep a single writer. For a loaded external thread on the local Codex daemon, `agp send codex:UUID "message"` starts or steers a turn and `agp interrupt codex:UUID` cancels the active turn. Live Codex control is included in the standard installation. Use the original client for Codex threads owned elsewhere.
 
-For open Claude sessions, `agp send claude:UUID "message"` posts to the peer inbox. Claude can hold or drop a message. Use the original terminal for approvals and interruptions. Live sends reject `--wait` and `--timeout` before dispatch. Inspect an uncertain result before retrying.
+For open Claude sessions, `agp send claude:UUID "message"` posts to the peer inbox. Claude can hold or drop a message. Use the original terminal for approvals and interruptions. Add `--wait --timeout 120` to observe a reply. Attribution is inferred, and a busy inbox requires a matching prompt record first. Inspect an uncertain result before retrying.
+
+For either provider, `agp wait REF` observes an external conversation without sending or adopting. `--next` skips existing completions. A live Codex `send --wait` follows the acknowledged turn, including any earlier work in a steered turn.
 
 ## Finish or hand off
 
