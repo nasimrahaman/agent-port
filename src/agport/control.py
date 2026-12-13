@@ -22,7 +22,7 @@ async def command(socket, sid, prompt):
                 raise PortError(msg["error"]["message"])
             return msg["result"]
 
-    await request("initialize", clientInfo={"name": "agent_port", "version": "0.1.0"})
+    await request("initialize", clientInfo={"name": "agport", "version": "0.1.0"})
     await socket.send(json.dumps({"method": "initialized"}))
     # thread/read is metadata-only. Never resume here or override the owner's
     # sandbox, model or approval policy.
@@ -60,7 +60,7 @@ async def control(item, prompt=None):
         from websockets.asyncio.client import unix_connect
         from websockets.exceptions import WebSocketException
     except ImportError as e:
-        raise PortError("Install agent-port[live] and restart agp for live Codex control") from e
+        raise PortError("Install agport[live] and restart agp for live Codex control") from e
     path = provider_home("codex") / "app-server-control" / "app-server-control.sock"
     try:
         async with unix_connect(

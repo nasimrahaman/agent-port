@@ -24,7 +24,7 @@ def launch(session):
     env = dict(os.environ, AGP_HOME=str(home()), AGP_PARENT=sid)
     server = {
         "command": sys.executable,
-        "args": ["-m", "agent_port.mcp", "--home", str(home()), "--parent", sid],
+        "args": ["-m", "agport.mcp", "--home", str(home()), "--parent", sid],
     }
     hint = (
         "You can delegate to child sessions with the agp MCP tools. "
@@ -172,7 +172,7 @@ class Codex:
         await self.request(
             "initialize",
             {
-                "clientInfo": {"name": "agent_port", "version": "0.1.0", "title": "agent-port"},
+                "clientInfo": {"name": "agport", "version": "0.1.0", "title": "agent-port"},
             },
         )
         await write(self.proc, {"method": "initialized"})

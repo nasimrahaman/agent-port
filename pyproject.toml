@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-port"
+name = "agport"
 version = "0.1.0"
 description = "Persistent local coding-agent sessions for humans and other agents"
 readme = "README.md"
@@ -15,13 +15,13 @@ dependencies = []
 live = ["websockets>=14,<16"]
 
 [project.scripts]
-agp = "agent_port.cli:main"
+agp = "agport.cli:main"
 
 [project.urls]
 Repository = "https://github.com/nasimrahaman/agent-port"
 
 [tool.setuptools.package-data]
-agent_port = [
+agport = [
     "*.html",
     "skills/agent-port/SKILL.md",
     "skills/agent-port/agents/*.yaml",

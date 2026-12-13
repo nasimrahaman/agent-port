@@ -25,7 +25,7 @@ from .common import PortError, ensure_home, frame
 def start(root):
     with (root / "daemon.log").open("ab") as log:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "agent_port.daemon"],
+            [sys.executable, "-m", "agport.daemon"],
             cwd=root,
             stdin=subprocess.DEVNULL,
             stdout=log,

@@ -11,10 +11,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_port import Client, PortError, Session
-from agent_port.control import command
-from agent_port.dashboard import activity, snapshot
-from agent_port.mcp import catalog, invoke
+from agport import Client, PortError, Session
+from agport.control import command
+from agport.dashboard import activity, snapshot
+from agport.mcp import catalog, invoke
 
 CLAUDE = "33333333-aaaa-4444-8888-aaaaaaaaaaaa"
 CODEX = "12345678-bbbb-4444-8888-aaaaaaaaaaaa"
@@ -223,7 +223,7 @@ class NativeSessions(unittest.TestCase):
         def run(*args):
             return json.loads(
                 subprocess.check_output(
-                    [sys.executable, "-m", "agent_port", *args, "--json"], timeout=10
+                    [sys.executable, "-m", "agport", *args, "--json"], timeout=10
                 )
             )
 

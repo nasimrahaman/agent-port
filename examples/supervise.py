@@ -6,7 +6,7 @@ claude in a trusted repository to use a real agent.
 
 import argparse
 
-from agent_port import Session
+from agport import Session
 
 
 def main():

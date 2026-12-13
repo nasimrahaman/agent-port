@@ -2,11 +2,11 @@ name: Publish to PyPI
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "agport-v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to publish (e.g. v0.1.0)
+        description: Existing release tag to publish (e.g. agport-v0.1.0)
         type: string
         required: true
 
@@ -37,9 +37,9 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           python -m pip install --no-deps dist/*.whl
-          version=$(python -c 'from importlib.metadata import version; print(version("agent-port"))')
-          if [[ "$RELEASE_TAG" != "v$version" ]]; then
-            echo "Expected tag v$version for this wheel, got $RELEASE_TAG" >&2
+          version=$(python -c 'from importlib.metadata import version; print(version("agport"))')
+          if [[ "${RELEASE_TAG#agport-}" != "v$version" ]]; then
+            echo "Expected tag v$version or agport-v$version for this wheel, got $RELEASE_TAG" >&2
             exit 1
           fi
           agp prime
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/agent-port/
+      url: https://pypi.org/project/agport/
     permissions:
       id-token: write
     steps:

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_port import Client, Session
+from agport import Client, Session
 
 PROMPT = """This is a nested delegation test in a disposable repository.
 Use only the agp MCP tools. Using agp new, create exactly one child with

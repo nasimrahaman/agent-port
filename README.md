@@ -10,13 +10,13 @@ interfaces. The core has no runtime dependencies outside Python.
 ## Try it in a minute
 
 Use Python 3.10+ on a POSIX host with named pipes, file locks, and process groups.
-Development and testing have been on Linux. Install from PyPI in a virtual
-environment and try the offline provider.
+Development and testing have been on Linux. Install and import `agport` in
+Python. Use `agp` on the command line.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install agent-port
+python -m pip install agport
 agp prime
 
 agp new echo -n scout -p "hello from another process"
@@ -57,7 +57,7 @@ sessions run concurrently.
 
 Tell a new supervisor to **run `agp prime` before using agent-port**. It prints
 a compact guide you can also include in a startup prompt. An MCP-only agent
-can call `prime()`. Both read the [bundled skill](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/SKILL.md)
+can call `prime()`. Both read the [bundled skill](https://github.com/nasimrahaman/agent-port/blob/main/src/agport/skills/agent-port/SKILL.md)
 locally without starting the daemon, reading sessions or invoking a provider.
 
 ```sh
@@ -71,11 +71,11 @@ Ask for more detail with `agp prime TOPIC` or MCP `prime(topic="TOPIC")`.
 
 | Topic | What it covers |
 | --- | --- |
-| [commands](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/commands.md) | CLI and MCP equivalents, runnable offline examples and Python |
-| [session-lifecycle](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/session-lifecycle.md) | When to reuse, adopt, observe or close a session |
-| [orchestration-patterns](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/orchestration-patterns.md) | Parallel worktrees, bounded delegation and independent verification |
-| [output-schemas](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/output-schemas.md) | JSON records, pagination and exit codes |
-| [troubleshooting](https://github.com/nasimrahaman/agent-port/blob/main/src/agent_port/skills/agent-port/references/troubleshooting.md) | Timeouts, interrupted work, limits and recovery |
+| [commands](https://github.com/nasimrahaman/agent-port/blob/main/src/agport/skills/agent-port/references/commands.md) | CLI and MCP equivalents, runnable offline examples and Python |
+| [session-lifecycle](https://github.com/nasimrahaman/agent-port/blob/main/src/agport/skills/agent-port/references/session-lifecycle.md) | When to reuse, adopt, observe or close a session |
+| [orchestration-patterns](https://github.com/nasimrahaman/agent-port/blob/main/src/agport/skills/agent-port/references/orchestration-patterns.md) | Parallel worktrees, bounded delegation and independent verification |
+| [output-schemas](https://github.com/nasimrahaman/agent-port/blob/main/src/agport/skills/agent-port/references/output-schemas.md) | JSON records, pagination and exit codes |
+| [troubleshooting](https://github.com/nasimrahaman/agent-port/blob/main/src/agport/skills/agent-port/references/troubleshooting.md) | Timeouts, interrupted work, limits and recovery |
 
 This checkout links the same skill under `.agents/skills/agent-port` and
 `.claude/skills/agent-port`. To use it in another project, copy the directory
@@ -143,7 +143,7 @@ For an open thread on the local [Codex app-server](https://learn.chatgpt.com/doc
 install the optional WebSocket client in the daemon's environment.
 
 ```sh
-python -m pip install 'agent-port[live]'
+python -m pip install 'agport[live]'
 agp send "$ref" "Focus on the failing test"
 agp interrupt "$ref"
 ```
@@ -160,7 +160,7 @@ and adopt them.
 ### Native access for agents
 
 ```python
-from agent_port import Client, Session
+from agport import Client, Session
 
 client = Client()
 for row in client.discover(all=True):
@@ -233,7 +233,7 @@ also accept `AGP_PARENT` for tools invoked by a supervised process.
 ## Python
 
 ```python
-from agent_port import Session, TurnError
+from agport import Session, TurnError
 
 lead = Session.create("codex")
 reviewer = lead.spawn("claude", prompt="Read the tests and identify one missing case.")

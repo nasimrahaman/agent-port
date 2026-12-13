@@ -12,16 +12,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_port import Client, PortError, Session, TurnError
-from agent_port.dashboard import page, snapshot
-from agent_port.mcp import invoke
-from agent_port.providers import launch
-from agent_port.store import Store
+from agport import Client, PortError, Session, TurnError
+from agport.dashboard import page, snapshot
+from agport.mcp import invoke
+from agport.providers import launch
+from agport.store import Store
 
 
 def cli(*args, stdin="", code=0):
     p = subprocess.run(
-        [sys.executable, "-m", "agent_port", *args],
+        [sys.executable, "-m", "agport", *args],
         input=stdin,
         text=True,
         capture_output=True,
@@ -113,7 +113,7 @@ class Integration(unittest.TestCase):
     def test_prime_offline_examples(self):
         # Exercise the actual documented examples even without an installed console script.
         exe = self.root / "agp"
-        exe.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m agent_port "$@"\n')
+        exe.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m agport "$@"\n')
         exe.chmod(0o700)
         docs = cli("prime", "commands")
 
@@ -398,4 +398,4 @@ class Integration(unittest.TestCase):
         self.assertTrue(config.startswith("mcp_servers.agp={"))
         self.assertIn('default_tools_approval_mode="approve"', config)
         self.assertIn('"--parent", "' + session.id + '"', config)
-        self.assertIn('"agent_port.mcp"', config)
+        self.assertIn('"agport.mcp"', config)

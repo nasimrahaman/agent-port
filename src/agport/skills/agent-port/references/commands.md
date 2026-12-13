@@ -40,10 +40,10 @@ MCP examples use named arguments. Send a JSON object such as `{"session":"abc123
 
 ## Python
 
-Use the same environment as the CLI. This example starts both children before collecting either result.
+Install `agport` in the same environment as the CLI. This example starts both children before collecting either result.
 
 ```python
-from agent_port import Session
+from agport import Session
 
 lead = Session.create("echo")
 children = [lead.spawn("echo", prompt=label) for label in ("api", "tests")]
@@ -55,7 +55,7 @@ for child in children:
 lead.close()
 ```
 
-Reconnect with `Session(id_or_name)`. A handle remembers its last submitted turn. A fresh handle defaults to the latest. `Session.wait` returns the answer or raises `TimeoutError` or `agent_port.TurnError` (see `exc.turn`). Use `Client().wait(id, turn=number, timeout=60)` for a full turn record including failures.
+Reconnect with `Session(id_or_name)`. A handle remembers its last submitted turn. A fresh handle defaults to the latest. `Session.wait` returns the answer or raises `TimeoutError` or `agport.TurnError` (see `exc.turn`). Use `Client().wait(id, turn=number, timeout=60)` for a full turn record including failures.
 
 ## Operator commands
 
