@@ -191,15 +191,52 @@ agp send "$ref" "Where did we leave off?" --json
 | --- | --- |
 | Already managed by this port | Send to that session, keeping its backend and turn counter. |
 | Saved conversation with an available workspace | Adopt it with the provider's default backend, then resume it in its original directory. |
+| Open Claude Code session with a local inbox | Post a peer message to the running process. No adoption or second Claude process. |
 | Open thread loaded on the local Codex daemon | Start a turn or steer the current one through the existing daemon. Requires the `live` extra. |
-| Open Claude Code session, uncertain ownership or an unavailable live thread | Leave ownership unchanged. Use the original client or release the session before sending again. |
+| Uncertain ownership or unavailable live input | Leave ownership unchanged. Check the original client. |
 
 For managed turns, including automatic adoption, save the returned `id` and
 `turn` for `agp wait ID --turn N`. Without `--json`, the command prints the
 managed ID. You can also use `--wait` to get the final answer.
-Live Codex replies contain `action` and `turn_id` instead.
+Live Codex replies contain `action` and `turn_id`. Live Claude returns a posting result.
 Live sends reject `--wait` and `--timeout` before dispatch. If a live request
 fails, inspect the thread before retrying. AGP never replays it as a resume.
+
+### Message a running Claude session
+
+Use the full `claude:` ID from `agp ls` or a unique prefix. Check
+`live_transports` in discovery JSON for the transports Claude registered.
+
+```sh
+agp discover --provider claude --json
+agp send "$ref" "How is the review going?" --json
+agp inspect "$ref" --follow
+```
+
+By default AGP posts to Claude Code's [local inbox](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket).
+This works for interactive and background sessions. Claude handles incoming
+messages under its own permissions and can hold or drop them. AGP does not read
+Claude's messaging tokens. The registration and message formats can change
+between Claude versions.
+
+`action: posted` with `confirmed: false` means the local write succeeded.
+There is no delivery receipt or managed turn number. Look for an answer with
+`agp inspect` or check the original client before retrying. Claude can record the
+incoming peer message as metadata that `inspect` omits. Use the original
+terminal to interrupt Claude.
+
+On Linux, if you intend to type directly into an idle Claude pane in tmux, run
+
+```sh
+agp send "$ref" "Summarize your progress" --tmux
+```
+
+**Claude treats tmux input as typed by the user.** This is an explicit choice
+for one send. AGP never switches to tmux after an inbox attempt. It checks the
+registered pane, foreground process, empty prompt and rendered draft before
+pressing Enter. Use a single short line of plain text that fits the pane.
+Leave the pane untouched during delivery. If a check fails after pasting,
+inspect the draft before sending anything else.
 
 ### Choose a name or backend before sending
 
@@ -241,9 +278,7 @@ turn. It returns an acknowledgement and native turn ID. Observe progress with
 `agp inspect "$ref" --follow`. These calls use the existing server's permissions,
 run outside the managed job pool, and never start another server to take over.
 A writer lock can also belong to a separate client outside that daemon.
-Such threads and open [Claude Code sessions](https://code.claude.com/docs/en/agent-view)
-support observation only. Use their native client for live input, or release
-the session and send to the same reference.
+Use that client for live input, or release the session and send to the same reference.
 
 ### Native access for agents
 
@@ -259,17 +294,22 @@ history = client.inspect(ref, limit=10)
 result = client.send(ref, "Summarize what remains")
 if "turn" in result:
     answer = client.wait(result["id"], turn=result["turn"], timeout=60)
-else:
+elif "turn_id" in result:
     print(result["action"], result["turn_id"])
+else:
+    print(result["action"], result["transport"], result["confirmed"])
 ```
 
 Pass `allow_live=False` to `client.send` to require a managed turn.
-`client.native_send(ref, prompt)` and `client.native_interrupt(ref)` address
-only live Codex threads. A trusted external supervisor can use `agp mcp --native`
+`client.native_send(ref, prompt)` targets an open Claude inbox or live Codex thread
+without adopting. `client.native_interrupt(ref)` targets live Codex only.
+`client.send(ref, prompt, tmux=True)` selects direct terminal input for Claude.
+A trusted external supervisor can use `agp mcp --native`
 to enable native IDs in `send` and add `discover`, `inspect`, `adopt`,
 `native_send` and `native_interrupt`.
-That option grants access to other projects' conversations and control of
-live Codex threads. It's off by default. Managed children never get those
+That option grants access to other projects' conversations, Claude inboxes and
+live Codex threads. MCP does not expose tmux input. Native access is off by default.
+Managed children never get those
 tools. The dashboard also requires explicit `--native` to include external
 sessions, including in snapshot files.
 

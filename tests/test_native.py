@@ -1,9 +1,10 @@
-"""Private, synthetic provider homes. No CLI login, socket server or model required."""
+"""Private, synthetic provider homes. No CLI login or model required."""
 
 import fcntl
 import json
 import os
 import shutil
+import socket
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -187,11 +188,11 @@ class NativeSessions(unittest.TestCase):
             self.client.send(ref, " ")
         error = json.loads(cli("send", ref, "no", "--wait", "-t", "-1", "--json", code=1))
         self.assertIn("nonnegative", error["error"])
-        with self.assertRaisesRegex(PortError, "loaded Codex"):
+        with self.assertRaisesRegex(PortError, "open Claude"):
             self.client.native_send(ref, "live only")
         self.live_claude()
         error = json.loads(cli("send", ref, "no", "--json", code=1))["error"]
-        self.assertIn("Claude session is open", error)
+        self.assertIn("no supported inbox", error)
         self.register.unlink()
         self.register = self.register.with_name("2000000000.json")
         self.live_claude(pid=2000000000)
@@ -204,6 +205,76 @@ class NativeSessions(unittest.TestCase):
         with self.assertRaisesRegex(PortError, "working directory"):
             self.client.send(ref, "no")
         self.assertEqual(self.client.list(all=True), [])
+
+    def test_claude_inbox(self):
+        ref = "claude:" + CLAUDE
+        path = self.root / f"{os.getpid()}.sock"
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.settimeout(3)
+            try:
+                listener.bind(str(path))
+            except PermissionError:
+                self.skipTest("Host blocks binding Unix sockets")
+            listener.listen()
+            prompt = 'test\n"second line" →'
+            for kind in ("interactive", "bg"):
+                self.live_claude(kind=kind, messagingSocketPath=str(path), peerProtocol=1)
+                row = self.client.discover()[0]
+                self.assertEqual(row["live_transports"], ["inbox"])
+                self.assertNotIn(str(path), json.dumps(row))
+                if kind == "interactive":
+                    reply = json.loads(cli("send", ref, "-", "--json", stdin=prompt))
+                else:
+                    reply = invoke(
+                        self.client, "native_send", {"session": ref, "prompt": prompt}, native=True
+                    )
+                self.assertEqual(
+                    reply, {"id": ref, "transport": "inbox", "action": "posted", "confirmed": False}
+                )
+                conn, _ = listener.accept()
+                with conn, conn.makefile("rb") as stream:
+                    packet = stream.read()
+                self.assertEqual(packet.count(b"\n"), 1)
+                self.assertEqual(
+                    json.loads(packet),
+                    {"type": "user", "message": {"role": "user", "content": prompt}},
+                )
+            # The daemon must never follow a socket symlink, even to a valid listener.
+            alias = self.root / "other" / path.name
+            alias.parent.mkdir(mode=0o700)
+            alias.symlink_to(path)
+            self.live_claude(messagingSocketPath=str(alias))
+            with self.assertRaisesRegex(PortError, "private directory"):
+                self.client.send(ref, prompt)
+            listener.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                listener.accept()
+        self.assertEqual(self.client.list(all=True), [])
+
+    def test_claude_live_guards(self):
+        ref = "claude:" + CLAUDE
+        with self.assertRaisesRegex(PortError, "open Claude"):
+            self.client.send(ref, "no", tmux=True)
+        with self.assertRaisesRegex(PortError, "--tmux"):
+            self.client.send("codex:" + CODEX, "no", tmux=True)
+        self.live_claude(tmux="test:@1.%3")
+        for flag in (["--wait"], ["--timeout", "2"], ["--tmux", "--wait"]):
+            error = json.loads(cli("send", ref, "no", *flag, "--json", code=1))
+            self.assertIn("--wait", error["error"])
+        with self.assertRaisesRegex(PortError, "idle"):
+            self.client.send(ref, "no", tmux=True)
+        with self.assertRaisesRegex(PortError, "no supported inbox"):
+            self.client.send(ref, "must never fall back to tmux")
+        self.assertEqual(self.client.list(all=True), [])
+        child = Client(parent=Session.create("echo").id)
+        with self.assertRaisesRegex(PortError, "operator"):
+            child.send(ref, "blocked", tmux=True)
+        with self.assertRaisesRegex(PortError, "operator"):
+            child.send(ref, "blocked")
+        with self.assertRaisesRegex(PortError, "operator"):
+            invoke(self.client, "send", {"session": ref, "prompt": "no"})
+        with self.assertRaisesRegex(PortError, "terminal"):
+            self.client.native_interrupt(ref)
 
     def test_competing_sends_and_full_pool(self):
         ref = "codex:" + CODEX

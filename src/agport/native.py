@@ -22,6 +22,15 @@ def provider_home(provider):
     return Path(os.environ.get(var) or default).expanduser().resolve()
 
 
+@dataclass(frozen=True)
+class ClaudePeer:
+    """Private registration details. Never expose socket paths in session listings."""
+
+    pid: int
+    inbox: str | None
+    tmux: str | None
+
+
 @dataclass
 class Native:
     provider: str
@@ -33,13 +42,14 @@ class Native:
     state: str | None = None
     kind: str | None = None
     paginated: bool = False
+    peer: ClaudePeer | None = None
 
     @property
     def ref(self):
         return f"{self.provider}:{self.native_id}"
 
     def summary(self):
-        return {
+        row = {
             "id": self.ref,
             "provider": self.provider,
             "native_id": self.native_id,
@@ -53,6 +63,14 @@ class Native:
             and self.path is not None
             and Path(self.cwd).is_dir(),
         }
+        if self.provider == "claude":
+            row["live_transports"] = []
+            if self.status == "open" and self.peer:
+                if self.peer.inbox:
+                    row["live_transports"].append("inbox")
+                if self.peer.tmux and self.kind == "interactive":
+                    row["live_transports"].append("tmux")
+        return row
 
 
 def records(stream):
@@ -122,6 +140,7 @@ def claude_live(root):
                         continue
             except OSError:
                 status = "unverified"
+            inbox, tmux = data.get("messagingSocketPath"), data.get("tmux")
             yield Native(
                 "claude",
                 sid,
@@ -130,6 +149,11 @@ def claude_live(root):
                 status=status,
                 state=data.get("status"),
                 kind=data.get("kind"),
+                peer=ClaudePeer(
+                    pid,
+                    inbox if isinstance(inbox, str) and data.get("peerProtocol", 1) == 1 else None,
+                    tmux if isinstance(tmux, str) else None,
+                ),
             )
         except (KeyError, IndexError, ValueError, TypeError, OSError, OverflowError):
             continue
@@ -158,7 +182,14 @@ def scan(provider=None, *, saved=False, prefix=""):
     for name in [provider] if provider else ["claude", "codex"]:
         root = provider_home(name)
         live = claude_live(root) if name == "claude" else codex_live(root)
-        rows = {r.native_id: r for r in live if r.native_id.startswith(prefix)}
+        rows = {}
+        for row in live:
+            if not row.native_id.startswith(prefix):
+                continue
+            if row.native_id in rows:
+                # Never choose a writer based on directory iteration order.
+                row.status, row.peer = "unverified", None
+            rows[row.native_id] = row
         base = root / ("projects" if name == "claude" else "sessions")
         glob = "*/*.jsonl" if name == "claude" else "**/rollout-*.jsonl"
         for path in base.glob(glob):
@@ -186,6 +217,7 @@ def scan(provider=None, *, saved=False, prefix=""):
                 if previous.path and previous.updated >= item.updated:
                     continue
                 item.status, item.state, item.kind = previous.status, previous.state, previous.kind
+                item.peer = previous.peer
             rows[sid] = item
         result.extend(rows.values())
     return sorted(result, key=lambda x: (x.status == "saved", -x.updated, x.ref))

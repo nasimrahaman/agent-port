@@ -28,7 +28,9 @@ Use these operations only in the operator's scope. Injected tools can manage des
 4. For an authorized handoff, let the original client release the session. Run `agp send REF "task" --json`. A saved conversation with an available workspace is adopted automatically. Save the returned managed `id` and `turn`. Reusing the native ID targets the same managed session while it remains open. Earlier messages remain available through `inspect`.
 5. To choose a name or backend before dispatch, use `agp adopt REF -n NAME --backend MODE --json`. Explicit adoption registers a saved conversation without starting inference. Use the resulting managed ID to send.
 
-Keep a single writer. For a loaded external thread on the local Codex daemon, `agp send codex:UUID "message"` starts or steers a turn and `agp interrupt codex:UUID` cancels the active turn. These require the optional `live` extra. Observe the result through `inspect`. Live sends reject `--wait` and `--timeout` before dispatch. Use the original client for live input to open Claude sessions or Codex threads owned elsewhere. Inspect an uncertain result before retrying.
+Keep a single writer. For a loaded external thread on the local Codex daemon, `agp send codex:UUID "message"` starts or steers a turn and `agp interrupt codex:UUID` cancels the active turn. These require the optional `live` extra. Use the original client for Codex threads owned elsewhere.
+
+For open Claude sessions, `agp send claude:UUID "message"` posts to the peer inbox. Claude can hold or drop a message. Use the original terminal for approvals and interruptions. Live sends reject `--wait` and `--timeout` before dispatch. Inspect an uncertain result before retrying.
 
 ## Finish or hand off
 

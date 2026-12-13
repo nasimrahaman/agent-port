@@ -95,7 +95,7 @@ NATIVE_TOOLS = {
         {"session": SESSION, "name": TEXT, "backend": BACKEND},
     ),
     "native_send": (
-        "Start or steer a turn on the existing local Codex daemon.",
+        "Post to an open Claude inbox or start/steer a live Codex turn. Never adopt.",
         ["session", "prompt"],
         {"session": SESSION, "prompt": TEXT},
     ),
@@ -114,7 +114,8 @@ def catalog(client, *, native=False):
         if name == "send" and native and not client.parent:
             description = (
                 "Send to a managed session or auto-adopt a saved claude:ID or codex:ID. "
-                "Returns id and turn. Live Codex returns action and turn_id instead."
+                "Managed sends return id and turn. Live Codex returns action and turn_id. "
+                "Claude inbox posts are unconfirmed. Inspect before retrying."
             )
         if name == "new" and not client.parent:
             fields = {

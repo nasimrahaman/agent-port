@@ -53,6 +53,8 @@ async def command(socket, sid, prompt):
 
 
 async def control(item, prompt=None):
+    if item.provider == "claude" and prompt is None:
+        raise PortError("Use the original Claude terminal to interrupt a live session.")
     if item.provider != "codex" or item.status != "open":
         raise PortError(
             "Live control requires a loaded Codex thread. For a saved session, use agp adopt."

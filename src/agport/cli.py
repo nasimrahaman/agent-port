@@ -35,11 +35,16 @@ def parser():
     new.add_argument("-m", "--model")
     new.add_argument("--worktree", action="store_true", help="create a Git worktree from HEAD")
     new.add_argument("-p", "--prompt", help="initial prompt, or - for stdin")
-    send = command("send", "send to a managed session, resume a saved session or steer live Codex")
+    send = command("send", "send to a managed, saved or live session")
     send.add_argument(
         "session", help="managed ID or name, claude:ID or codex:ID (saved sessions are adopted)"
     )
     send.add_argument("prompt", help="message, or - for stdin")
+    send.add_argument(
+        "--tmux",
+        action="store_true",
+        help="paste into an idle external Claude tmux pane and press Enter",
+    )
     wait = command("wait", "wait for a turn and print its answer", True)
     wait.add_argument("--turn", type=int, help="defaults to the current or most recent turn")
     for p in (new, send, wait):
@@ -233,8 +238,10 @@ def execute(a):
                     backend=a.backend,
                 )
             else:
-                row = client.send(a.session, prompt, allow_live=not a.wait and a.timeout is None)
-                if "turn_id" in row:
+                row = client.send(
+                    a.session, prompt, allow_live=not a.wait and a.timeout is None, tmux=a.tmux
+                )
+                if "action" in row:
                     return output(row, a.json)
             if not a.wait:
                 output(row if a.json else row["id"], a.json)

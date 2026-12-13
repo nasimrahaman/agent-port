@@ -51,6 +51,7 @@ Event kinds include `created`, `adopted`, `prompt`, `native`, `tool`, `denied`, 
 - `inspect` returns `session` (native record), `events` (each with `seq`, `at`, `kind`, `text`) and `cursor`. Pass the page's `cursor` to `--after` even if events were filtered out. Native cursors are byte offsets. In follow mode each event's `seq` is a byte offset.
 - Sending to a saved native ID returns the managed session with its new `id`, original `native_id` and managed `turn`. With `--wait` it returns the turn record. Use the managed ID for `wait`, `logs` and `interrupt`.
 - Live Codex `send` and `interrupt` return `id`, `action` (`started`, `steered` or `interrupted`) and `turn_id`. This is an acknowledgement. Observe progress with `inspect`.
+- Claude records include `live_transports`, the registered transports (`inbox`, `tmux` or neither). Availability is checked again on send. Live Claude `send` returns `id`, `action: posted`, `transport` and `confirmed: false`. There is no turn ID or delivery receipt. Check for a reply in `inspect` or the original session.
 
 ## Outcomes
 

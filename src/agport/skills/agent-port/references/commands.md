@@ -61,6 +61,8 @@ Reconnect with `Session(id_or_name)`. A handle remembers its last submitted turn
 
 ## Operator commands
 
-Use `agp send REF "task" --json` with a `claude:` or `codex:` ID. Python `Client().send(ref, prompt)` and MCP `send` with `agp mcp --native` follow the same rules. Saved conversations become managed sessions automatically. Use `agp adopt REF -n NAME --backend MODE` first for explicit configuration. A live Codex send returns an acknowledgement. Watch it with `agp inspect REF --follow`. Open Claude sessions must be released first.
+Use `agp send REF "task" --json` with a `claude:` or `codex:` ID. Python `Client().send(ref, prompt)` and MCP `send` with `agp mcp --native` follow the same rules. Saved conversations become managed sessions automatically. Use `agp adopt REF -n NAME --backend MODE` first for explicit configuration. A live Codex send returns an acknowledgement. Open Claude sessions receive peer messages via their inbox. Check live replies with `agp inspect REF --follow`.
+
+Only when explicitly requested, use `agp send claude:ID "short message" --tmux` for direct user input into an idle Linux tmux pane. This presses Enter. It is unavailable through MCP. Never retry an uncertain post through tmux.
 
 Most CLI requests start the local daemon as needed. `agp status --json` checks an existing daemon. `agp start` starts it explicitly. `agp stop` interrupts all active managed turns. `agp mcp` serves stdio tools. `agp dashboard` prints a private loopback URL. Treat dashboard snapshots, journals and transcripts as sensitive.

@@ -61,8 +61,12 @@ class Client:
     def adopt(self, ref, *, name=None, backend=None):
         return self.call("adopt", session=ref, name=name, backend=backend)
 
-    def send(self, session, prompt, *, allow_live=True):
-        """Return a managed session or, for a live Codex thread, a turn acknowledgement."""
+    def send(self, session, prompt, *, allow_live=True, tmux=False):
+        """Return a managed session or a live transport result. Never replay a live send."""
+        if tmux:
+            if not allow_live or not session.startswith("claude:"):
+                raise PortError("--tmux requires a live claude:ID without --wait or --timeout")
+            return self.call("send_tmux", session=session, prompt=prompt)
         if ":" in session:
             return self.call("send_ref", session=session, prompt=prompt, allow_live=allow_live)
         return self.call("send", session=session, prompt=prompt)

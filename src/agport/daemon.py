@@ -11,7 +11,7 @@ import secrets
 import signal
 from pathlib import Path
 
-from . import native, providers, transport
+from . import claude_live, native, providers, transport
 from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
 from .store import Store
@@ -89,6 +89,7 @@ class Port:
         self.stopping = asyncio.Event()
         self.registry = asyncio.Lock()
         self.cancelling = set()
+        self.posting = set()
 
     def notify(self):
         self.changed.set()
@@ -346,6 +347,8 @@ class Port:
                 raise PortError("Daemon stopping")
             item = native.resolve(args["session"])
             owner = self.owners().get(item.ref)
+            if item.ref in self.posting:
+                raise PortError("A live message to this session is already in progress")
             if op == "adopt":
                 if owner:
                     row = self.store.get(owner)
@@ -365,28 +368,41 @@ class Port:
                     raise PortError(
                         "Native session ownership is unverified. Check the original client."
                     )
-                if item.provider == "claude":
-                    raise PortError(
-                        "Claude session is open. Use its terminal or exit it and retry agp send."
-                    )
                 if not args.get("allow_live", True):
                     raise PortError(
-                        "Cannot wait on a live Codex thread. Send without --wait or --timeout "
+                        "Cannot wait on an external live session. Send without --wait or --timeout "
                         "and use agp inspect --follow."
                     )
             elif owner:
                 raise PortError(f"Use managed session {owner}")
-        if op in ("native_send", "send_ref"):
-            check_prompt(args["prompt"])
-            return await control(item, args["prompt"])
-        return await control(item)
+            if op != "native_interrupt":
+                check_prompt(args["prompt"])
+            post = op == "send_tmux" or (item.provider == "claude" and op != "native_interrupt")
+            if post:
+                self.posting.add(item.ref)
+        if post:
+            try:
+                return await asyncio.to_thread(
+                    claude_live.send, item, args["prompt"], tmux=op == "send_tmux"
+                )
+            finally:
+                self.posting.discard(item.ref)
+        return await control(item, args["prompt"] if op != "native_interrupt" else None)
 
     async def dispatch(self, op, scope=None, **args):
         if self.stopping.is_set():
             raise PortError("Daemon stopping")
         if op == "providers":
             return capabilities()
-        if op in ("discover", "inspect", "adopt", "send_ref", "native_send", "native_interrupt"):
+        if op in (
+            "discover",
+            "inspect",
+            "adopt",
+            "send_ref",
+            "send_tmux",
+            "native_send",
+            "native_interrupt",
+        ):
             if scope is not None:
                 raise PortError("Native sessions are only accessible to the operator")
             return await self.external(op, args)
