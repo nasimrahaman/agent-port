@@ -26,6 +26,10 @@ agp logs scout
 agp close scout
 ```
 
+To make the bundled skill available across projects, run
+[`agp skill install`](#give-an-agent-the-operating-guide) once from the
+Python environment you plan to keep.
+
 **Upgrading to 0.2.1** — Let managed turns finish, run `agp stop`, then
 `python -m pip install --upgrade agport`. The next command starts the updated
 daemon. `agp ls` now includes open external sessions. Scripts that expect
@@ -116,6 +120,32 @@ must be under 128 KiB and free of terminal control codes. Use `protocol` for
 larger inputs.
 
 ## Give an agent the operating guide
+
+The Python package includes an `agent-port` skill. Run `agp skill install`
+to link it for each provider CLI on your `PATH`. To set up just one provider
+or prepare a machine before its CLI is installed, name it explicitly.
+
+```sh
+agp skill install              # detect codex and claude on PATH
+agp skill install codex        # only Codex
+agp skill install claude       # only Claude Code
+agp skill status --json        # check both user-level locations
+agp skill uninstall claude     # remove the matching Claude link
+agp skill uninstall            # remove matching links for both providers
+```
+
+| Provider | User-level link |
+| --- | --- |
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `~/.agents/skills/agent-port` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/agent-port` or `$CLAUDE_CONFIG_DIR/skills/agent-port` |
+
+These commands run offline. The links point to the directory printed by
+`agp prime --path`, so package updates at the same path update the skill.
+Repeated installs are safe. Before deleting or switching environments,
+run `agp skill uninstall` from the old environment. AGP only removes links
+that resolve to its current bundle, including equivalent hand-made links.
+It preserves other links, broken links, files and directories. Check
+`agp skill status` to resolve a conflict. Project-level skills are separate.
 
 Tell a new supervisor to **run `agp prime` before using agent-port**. It prints
 a compact guide you can also include in a startup prompt. An MCP-only agent

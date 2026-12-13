@@ -5,6 +5,8 @@ description: Coordinate persistent local Codex and Claude Code sessions with age
 
 # Supervise sessions with agent-port
 
+For user-level setup, run `agp skill install` once. Check links with `agp skill status`.
+
 Check `agp providers --json` or MCP `providers`. Choose `--backend exec` for one process per turn, `protocol` for persistent structured sessions or `pty` for interactive work with an operator. Use `agp attach ID -i` during a PTY turn. Ctrl-] detaches.
 
 1. **Check progress.** Run `agp overview --json` or MCP `overview`. Check attention first. A completed turn may still leave work. Find history with `agp search "phrase" --json`. Check provider, directory and parent before reuse. Leave unrelated sessions alone.

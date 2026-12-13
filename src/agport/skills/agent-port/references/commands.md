@@ -2,6 +2,10 @@
 
 Use the CLI from a trusted project, the injected MCP tools inside a managed agent, or Python for scripted supervision. With the CLI, put flags after the subcommand. Use `agp COMMAND --help` for full syntax.
 
+## User-level skill setup
+
+Use `agp skill install` to link the bundled skill for Codex and Claude Code CLIs detected on PATH. Pass `codex` or `claude` to select one even if its CLI is absent. Check links with `agp skill status`. Before switching Python environments, remove the old links with `agp skill uninstall`. Status and uninstall check both locations by default and accept the same optional provider. All three commands run offline and accept `--json`. Use `agp prime` directly when a persistent installation is unnecessary.
+
 ## Offline round trip
 
 With `agp` on PATH, this creates one managed session in the current port. The local echo provider returns the prompt unchanged. The last wait retrieves the earlier answer.

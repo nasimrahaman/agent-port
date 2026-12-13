@@ -2,6 +2,10 @@
 
 Use `--json` after the CLI subcommand. Read stdout as one JSON value except for the streaming commands below. Times are Unix seconds. Preserve IDs as strings. Treat extra fields as optional.
 
+## User-level skill links
+
+`agp skill status --json` returns `action`, `source` (the bundled directory) and `providers` keyed by provider. Each entry gives `detected` (CLI on PATH), `path`, `status`, `target` (raw symlink target or null) and `changed`. Possible states are `installed`, `missing`, `conflict`, `broken` and `error`. Install and uninstall use the same schema with the resulting state. Check per-provider `error` on exit 1. Other providers may have succeeded. If auto-detection finds no CLI, install returns a top-level `error`.
+
 ## Managed records
 
 | Operation | JSON result |

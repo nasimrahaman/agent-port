@@ -9,6 +9,7 @@ from . import __version__
 from .client import Client, Session
 from .common import BACKENDS, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
 from .prime import SKILL_DIR, TOPICS, guide
+from .skill import SKILL_PROVIDERS, manage
 
 
 def parser():
@@ -27,6 +28,14 @@ def parser():
     section = prime.add_mutually_exclusive_group()
     section.add_argument("topic", choices=TOPICS, nargs="?", help="reference to read")
     section.add_argument("--path", action="store_true", help="print the bundled skill directory")
+    skill = command("skill", "manage user-level links to the bundled agent-port skill")
+    skill.add_argument("action", choices=("install", "status", "uninstall"))
+    skill.add_argument(
+        "provider",
+        nargs="?",
+        choices=SKILL_PROVIDERS,
+        help="default: install for CLIs on PATH, check or uninstall for both providers",
+    )
     command("providers", "list managed backends and capabilities")
     new = command("new", "create a session and optionally start a turn")
     new.add_argument("provider", choices=PROVIDERS)
@@ -166,6 +175,27 @@ def output(result, as_json):
         print(result)
 
 
+def skill_results(result, as_json):
+    providers = result["providers"]
+    if as_json:
+        output(result, True)
+    else:
+        print(f"Bundled skill  {result['source']}")
+        for name, row in providers.items():
+            label = row["status"]
+            if result["action"] == "install" and label == "installed" and not row["changed"]:
+                label = "already installed"
+            elif result["action"] == "uninstall" and row["changed"]:
+                label = "uninstalled"
+            detection = "" if row["detected"] else " (CLI absent from PATH)"
+            print(f"{name:8}  {label:18}  {row.get('path', '')}{detection}")
+            if row.get("target") and row["status"] != "installed":
+                print(f"          -> {row['target']}")
+            if "error" in row:
+                print(f"          {row['error']}")
+    return int(any("error" in row for row in providers.values()))
+
+
 def discovery(rows, as_json):
     if as_json:
         return output(rows, True)
@@ -252,6 +282,8 @@ def inspect_native(client, a):
 
 def execute(a):
     op = a.command
+    if op == "skill":
+        return skill_results(manage(a.action, a.provider), a.json)
     if op == "prime":
         if a.path:
             return output({"path": str(SKILL_DIR)} if a.json else str(SKILL_DIR), a.json)
