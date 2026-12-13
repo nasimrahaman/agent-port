@@ -30,7 +30,7 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-**Upgrading** — Run `python -m pip install --upgrade agport`, then use
+**Upgrading to 0.3.2** — Run `python -m pip install --upgrade agport`, then use
 `agp overview --json` or another daemon-backed operator command.
 AGP reuses an equal or newer daemon and replaces an older one when idle.
 If managed turns are running, the old daemon keeps serving commands. A
