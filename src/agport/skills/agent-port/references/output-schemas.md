@@ -45,6 +45,13 @@ Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wa
 
 Event kinds include `created`, `adopted`, `prompt`, `native`, `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
 
+## Search results
+
+`search` returns an array, empty when there are no matches. Each hit has `id`, `name` (nullable), `provider`, `cwd`, `status`, `at` (Unix seconds), `kind` (`prompt` or `message`), `snippet`, `source`, `ref`, `after` and `turn`. Each conversation appears once. Use `id` to identify the session, including its current managed owner after adoption.
+
+- For `source=managed`, use `ref` as the session ID and `after` as the exclusive event cursor for `logs` or MCP `events`. The hit includes the managed turn number.
+- For `source=native`, pass `ref` and the byte cursor `after` to `inspect`. The turn is null. A pre-adoption hit can have a different `id` and `ref`. Native timestamps fall back to file modification time when missing.
+
 ## Native records
 
 - `discover` returns an array. Each record has `id` (provider-prefixed), `native_id`, `provider`, `status` (`open`, `unverified`, `saved`), `provider_state`, `kind`, `cwd`, `updated`, `has_history` and `adoptable`. Some metadata may be unavailable.

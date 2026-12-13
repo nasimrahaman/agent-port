@@ -40,6 +40,18 @@ TOOLS = {
         [],
         {"all": BOOL},
     ),
+    "search": (
+        "Search visible managed prompts and replies for literal text. Latest hit per session.",
+        ["query"],
+        {
+            "query": TEXT,
+            "provider": {**TEXT, "enum": list(PROVIDERS)},
+            "cwd": {**TEXT, "description": "Directory and its descendants"},
+            "since": {**TEXT, "description": "Duration like 7d or an ISO date"},
+            "open": {**BOOL, "description": "Only open sessions"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+        },
+    ),
     "show": ("Inspect session state and working directory.", ["session"], {"session": SESSION}),
     "send": (
         "Start a new turn in an idle session. Use wait to collect the answer.",
@@ -111,6 +123,12 @@ def catalog(client, *, native=False):
     tools = {**TOOLS, **NATIVE_TOOLS} if native and not client.parent else TOOLS
     result = []
     for name, (description, required, fields) in tools.items():
+        if name == "search" and native and not client.parent:
+            description = (
+                "Search managed and native prompts and replies for literal text. "
+                "Latest hit per session, including saved history."
+            )
+            fields = {**fields, "managed": {**BOOL, "description": "Only search AGP journals"}}
         if name == "send" and native and not client.parent:
             description = (
                 "Send to a managed session or auto-adopt a saved claude:ID or codex:ID. "
@@ -153,6 +171,8 @@ def invoke(client, name, args, *, native=False):
         return guide(mcp=True, **args)
     if name == "new":
         return client.create(**args)
+    if name == "search":
+        return client.search(**{"managed": not native or bool(client.parent), **args})
     if name == "send":
         if ":" in args["session"] and (not native or client.parent):
             raise PortError("Sending to native IDs requires an operator running agp mcp --native")

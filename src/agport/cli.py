@@ -58,6 +58,18 @@ def parser():
     ls = command("ls", "list open managed and external Claude Code and Codex sessions")
     ls.add_argument("--managed", action="store_true", help="only show sessions managed by agp")
     ls.add_argument("-a", "--all", action="store_true", help="also include closed managed sessions")
+    search = command(
+        "search", "find the latest matching prompt or reply per session, including history"
+    )
+    search.add_argument("query", help="case-insensitive literal text")
+    search.add_argument("--provider", choices=PROVIDERS)
+    search.add_argument("-C", "--cwd", help="restrict to this directory and its descendants")
+    search.add_argument("--since", help="only messages since a duration (7d, 12h) or ISO date")
+    search.add_argument("--open", action="store_true", help="only open sessions")
+    search.add_argument("--managed", action="store_true", help="only search AGP journals")
+    search.add_argument(
+        "-n", "--limit", type=int, default=20, help="result count, 1–100 (default 20)"
+    )
     discover = command("discover", "list local Claude Code and Codex sessions outside agp")
     discover.add_argument("--provider", choices=("claude", "codex"))
     discover.add_argument("-a", "--all", action="store_true", help="also show saved conversations")
@@ -145,6 +157,20 @@ def discovery(rows, as_json):
         )
 
 
+def search_results(rows, as_json):
+    if as_json:
+        return output(rows, True)
+    if not rows:
+        print("No matching sessions.")
+    for row in rows:
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(row["at"]))
+        name = f" ({row['name']})" if row["name"] else ""
+        cwd = "".join(c if c.isprintable() else " " for c in row["cwd"])
+        print(f"{row['id']}{name}  {row['provider']}  {stamp}  {row['status']}  {cwd}")
+        role = "user" if row["kind"] == "prompt" else "assistant"
+        print(f"  {role}  {row['snippet']}")
+
+
 def print_event(event, as_json):
     stamp = time.strftime("%H:%M:%S", time.localtime(event["at"]))
     line = f"{stamp}  {event['seq']:>5}  {event['kind']:>12}  {event['text']}"
@@ -209,6 +235,17 @@ def execute(a):
         return attach(client, a.session)
     if op == "discover":
         return discovery(client.discover(provider=a.provider, all=a.all), a.json)
+    if op == "search":
+        rows = client.search(
+            a.query,
+            provider=a.provider,
+            cwd=a.cwd,
+            since=a.since,
+            open=a.open,
+            managed=a.managed,
+            limit=a.limit,
+        )
+        return search_results(rows, a.json)
     if op == "inspect":
         return inspect_native(client, a)
     if op == "adopt":

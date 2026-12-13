@@ -55,6 +55,21 @@ class Client:
     def discover(self, *, provider=None, all=False):
         return self.call("discover", provider=provider, all=all)
 
+    def search(
+        self, query, *, provider=None, cwd=None, since=None, open=False, managed=False, limit=20
+    ):
+        """Find the newest matching prompt or reply in each visible conversation."""
+        return self.call(
+            "search",
+            query=query,
+            provider=provider,
+            since=since,
+            open=open,
+            managed=managed,
+            cwd=str(Path(cwd).expanduser().resolve()) if cwd is not None else None,
+            limit=limit,
+        )
+
     def inspect(self, ref, *, after=None, limit=30):
         return self.call("inspect", session=ref, after=after, limit=limit)
 

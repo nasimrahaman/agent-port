@@ -144,6 +144,41 @@ This checkout links the same skill under `.agents/skills/agent-port` and
 printed by `agp prime --path` into that project's skills directory as
 `agent-port`. The CLI and MCP guide work without installing a skill.
 
+## Search conversations
+
+Find a session by something you or the agent said, even if the session has
+closed. Search reads the local AGP journal and saved or open Claude Code and
+Codex transcripts on demand. It keeps no search index and never starts a
+provider or adopts a session.
+
+```sh
+agp search "authentication bug"
+agp search "migration" --provider claude --since 7d --cwd ~/python
+agp search "retry" --open --limit 5 --json
+agp search "review" --managed
+```
+
+Matching is literal and case-insensitive. Results show the latest matching
+prompt or reply per conversation, newest first. The default limit is 20,
+up to 100. Tool events and private reasoning are excluded. Results can still
+contain sensitive conversation text.
+
+- `--cwd` includes subdirectories. `--since` filters individual messages by
+  age (`30m`, `4h`, `7d`, `2w`) or ISO date/time. Native records without a
+  usable timestamp use the transcript modification time.
+- `--open` includes idle managed sessions and open native sessions.
+  `--managed` restricts the scan to AGP journals.
+- In JSON, `id` identifies the session. Use `source`, `ref` and `after` to
+  read from the matching message. For `managed`, run
+  `agp logs "$ref" --after "$after" --limit 5`. For `native`, run
+  `agp inspect "$ref" --after "$after" --limit 5`. A match from before
+  adoption can have a native `ref` and a managed `id`.
+
+Python operators can use `Client().search("migration", since="7d", cwd="~/python")`.
+MCP searches only managed sessions by default. An operator can opt into
+native history with `agp mcp --native`. Managed agents can search only
+their descendants' AGP journals.
+
 ## Pick up a session from Claude Code or Codex
 
 You can start agents as usual in their own terminals. On the same host and
@@ -309,7 +344,7 @@ Pass `allow_live=False` to `client.send` to require a managed turn.
 without adopting. `client.native_interrupt(ref)` targets live Codex only.
 `client.send(ref, prompt, tmux=True)` selects direct terminal input for Claude.
 A trusted external supervisor can use `agp mcp --native`
-to enable native IDs in `send` and add `discover`, `inspect`, `adopt`,
+to include native history in `search`, enable native IDs in `send` and add `discover`, `inspect`, `adopt`,
 `native_send` and `native_interrupt`.
 That option grants access to other projects' conversations, Claude inboxes and
 live Codex threads. MCP does not expose tmux input. Native access is off by default.
@@ -359,6 +394,7 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | `providers` | Inspect available backends, defaults and CLI installation status. |
 | `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`. Standalone clients can pass an absolute `cwd`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
+| `search` | Find a literal `query` in visible prompts and replies. Filter by `provider`, `cwd`, `since`, `open` and `limit`. |
 | `send` | Submit a `prompt` to a `session`. Save the returned `turn`. |
 | `wait` | Pass `session` and `turn`. Wait up to 15 seconds per call. Call again if the status is `running`. |
 | `events` | Read a page from `session`. Pass the last `seq` as `after` to continue. |
@@ -411,6 +447,7 @@ for event in reviewer.events(after=0, follow=True):
 | `agp ls` | List open managed sessions and open local Claude Code and Codex sessions. |
 | `agp ls --managed` | Limit the list to sessions managed by this port. |
 | `agp ls -a` | Include closed managed sessions. Works with `--managed`. |
+| `agp search "text"` | Find the latest matching message per conversation, including saved history. |
 | `agp show ID` | Print IDs, provider, backend, process ID, model override, parent, workspace and latest state. |
 | `agp send ID - --wait` | Read a prompt from stdin and print the final answer. |
 | `agp wait ID --turn 2 --json` | Read a particular turn, even after later turns finish. |

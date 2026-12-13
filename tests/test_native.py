@@ -92,6 +92,98 @@ class NativeSessions(unittest.TestCase):
             )
         )
 
+    def test_search_native_messages_and_cursors(self):
+        append(
+            self.transcript,
+            {**self.hello, "timestamp": "2025-01-01T10:00:00Z", "message": {"content": "Café [1]"}},
+            {
+                **self.hello,
+                "type": "assistant",
+                "timestamp": "2025-01-02T10:00:00Z",
+                "message": {
+                    "content": [
+                        {"type": "thinking", "thinking": "hidden"},
+                        {"type": "text", "text": "x" * 800 + " Café [1] fixed"},
+                        {"type": "tool_use", "name": "hidden", "input": "hidden"},
+                    ]
+                },
+            },
+            {**self.hello, "isMeta": True, "message": {"content": "hidden"}},
+            {**self.hello, "isSidechain": True, "message": {"content": "hidden"}},
+            {**self.hello, "message": {"content": [{"type": "tool_result", "content": "hidden"}]}},
+        )
+        with self.transcript.open("ab") as stream:
+            stream.write(b"invalid json\n" + b"x" * (4 * 1024 * 1024) + b"\n")
+            stream.write(json.dumps({**self.hello, "message": {"content": "unfinished"}}).encode())
+        append(
+            self.rollout,
+            {**event("user_message", message="CAFÉ [1]"), "timestamp": "2025-01-03T10:00:00Z"},
+            event("exec_command_end", output="hidden"),
+            {"type": "response_item", "payload": {"message": "hidden"}},
+        )
+
+        rows = self.client.search("café [1]")
+        self.assertEqual([r["id"] for r in rows], ["codex:" + CODEX, "claude:" + CLAUDE])
+        self.assertEqual([r["kind"] for r in rows], ["prompt", "message"])
+        self.assertTrue(rows[1]["snippet"].endswith("Café [1] fixed"))
+        self.assertLess(len(rows[1]["snippet"]), 200)
+        for row in rows:
+            self.assertEqual(row["source"], "native")
+            hit = self.client.inspect(row["ref"], after=row["after"], limit=1)["events"][0]
+            self.assertEqual((hit["kind"], hit["at"]), (row["kind"], row["at"]))
+            self.assertIn("café [1]", hit["text"].lower())
+        self.assertEqual(self.client.search("café [1]", since="2025-01-03T00:00:00Z"), rows[:1])
+        self.assertEqual(self.client.search("café [1]", provider="claude"), rows[1:])
+        self.assertEqual(self.client.search("café [1]", open=True), [])
+        self.live_claude()
+        self.assertEqual(
+            [r["id"] for r in self.client.search("café [1]", open=True)], [rows[1]["id"]]
+        )
+        for query in ("hidden", "exec_command_end", "unfinished"):
+            self.assertEqual(self.client.search(query), [])
+        with self.transcript.open("ab") as stream:
+            stream.write(b"\n")
+        self.assertEqual(len(self.client.search("unfinished")), 1)
+        self.assertEqual(self.client.list(), [])
+
+    def test_search_adoption_and_scope(self):
+        ref = "claude:" + CLAUDE
+        append(self.transcript, {**self.hello, "message": {"content": "shared history"}})
+        args = {"query": "shared"}
+        self.assertEqual(invoke(self.client, "search", args), [])
+        self.assertEqual(invoke(self.client, "search", args, native=True)[0]["id"], ref)
+        with self.assertRaises(PortError):
+            invoke(self.client, "search", {**args, "managed": False})
+
+        owner = Session.adopt(ref)
+        (hit,) = self.client.search("shared", open=True)
+        self.assertEqual((hit["id"], hit["ref"], hit["source"]), (owner.id, ref, "native"))
+        self.assertEqual(self.client.search("shared", managed=True), [])
+        owner.send("shared again")
+        owner.wait()
+        (hit,) = self.client.search("shared")
+        self.assertEqual((hit["id"], hit["ref"], hit["source"]), (owner.id, owner.id, "managed"))
+        child = owner.spawn("echo", prompt="shared child")
+        child.wait()
+        unrelated = Session.create("echo", prompt="shared unrelated")
+        unrelated.wait()
+        scoped = Client(parent=owner.id)
+        visible = scoped.call("search", query="shared", managed=False)
+        self.assertEqual([r["id"] for r in visible], [child.id])
+        self.assertEqual(invoke(scoped, "search", args, native=True), visible)
+        self.assertEqual(Client(parent=child.id).search("shared"), [])
+
+    def test_search_escaped_keys_and_tied_timestamps(self):
+        append(self.rollout, event("user_message", message="retry first"))
+        with self.rollout.open("a") as stream:
+            stream.write(
+                r'{"type":"event_\u006dsg","payload":{"type":"agent_message","message":"ret\u0072y last"}}'
+                + "\n"
+            )
+        (hit,) = self.client.search("RETRY")
+        self.assertEqual(hit["snippet"], "retry last")
+        self.assertEqual(hit["kind"], "message")
+
     def test_external_lifecycle(self):
         self.assertEqual(self.client.discover(), [])
         self.live_claude()
@@ -391,6 +483,9 @@ class NativeSessions(unittest.TestCase):
         self.assertEqual(
             [e["text"] for e in self.client.inspect(CODEX)["events"]], ["foo", "FileChange", "bar"]
         )
+        self.assertEqual(self.client.search("bar")[0]["kind"], "message")
+        self.assertEqual(self.client.search("duplicate"), [])
+        self.assertEqual(self.client.search("private"), [])
 
     def test_opt_in_and_child_isolation(self):
         self.live_claude()

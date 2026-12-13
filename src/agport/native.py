@@ -73,8 +73,8 @@ class Native:
         return row
 
 
-def records(stream):
-    """Only expose complete records. Leave a partial final line for the next poll."""
+def records(stream, *, candidate=None):
+    """Yield byte boundaries and decoded rows. Leave partial lines for the next poll."""
     while raw := stream.readline(MAX_LINE):
         if not raw.endswith(b"\n"):
             if len(raw) < MAX_LINE:
@@ -82,17 +82,20 @@ def records(stream):
             while raw and not raw.endswith(b"\n"):
                 raw = stream.readline(MAX_LINE)
             continue
+        if candidate is not None and not candidate(raw):
+            continue
         try:
             row = json.loads(raw)
         except (ValueError, RecursionError):
             continue
         if isinstance(row, dict):
-            yield stream.tell(), row
+            end = stream.tell()
+            yield end - len(raw), end, row
 
 
 def metadata(path, provider, sid):
     with path.open("rb") as stream:
-        for offset, row in records(stream):
+        for _, offset, row in records(stream):
             if provider == "codex":
                 if row.get("type") != "session_meta":
                     return None
@@ -294,6 +297,13 @@ def message(item, row):
     return None
 
 
+def timestamp(item, row):
+    try:
+        return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, AttributeError, OSError, OverflowError):
+        return item.updated
+
+
 def inspect(item, *, after=None, limit=30):
     if type(limit) is not int or not 1 <= limit <= 500:
         raise PortError("Expected limit from 1 to 500")
@@ -316,17 +326,18 @@ def inspect(item, *, after=None, limit=30):
                         raise PortError("Cursor must point to a complete record boundary")
                     f.readline(MAX_LINE)
                     cursor = f.tell()
-            for end, row in records(f):
+            for _, end, row in records(f):
                 result = message(item, row)
                 if result:
-                    try:
-                        at = datetime.fromisoformat(
-                            row["timestamp"].replace("Z", "+00:00")
-                        ).timestamp()
-                    except (KeyError, ValueError, AttributeError, OSError, OverflowError):
-                        at = item.updated
                     kind, text = result
-                    events.append({"seq": end, "kind": kind, "at": at, "text": text[:100000]})
+                    events.append(
+                        {
+                            "seq": end,
+                            "kind": kind,
+                            "at": timestamp(item, row),
+                            "text": text[:100000],
+                        }
+                    )
                 cursor = end
                 if after is not None and len(events) >= limit:
                     break

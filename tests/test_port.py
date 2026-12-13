@@ -75,6 +75,49 @@ class PortTestCase(unittest.TestCase):
 
 
 class Integration(PortTestCase):
+    def test_search_managed_history(self):
+        first = Session.create("echo", cwd=self.project, name="review", prompt="fix [ABC].")
+        first.wait()
+        first.send("unrelated")
+        first.wait()
+        first.close()
+        sibling = self.root / "a repo too"
+        sibling.mkdir()
+        second = Session.create("echo", cwd=sibling, prompt="again [abc].")
+        second.wait()
+        second.send("latest [aBc].\n\x1b[31mred")
+        second.wait()
+
+        args = ["search", "[abc].", "--provider", "echo", "--since", "7d", "--managed"]
+        rows = json.loads(cli(*args, "--json"))
+        self.assertEqual([r["id"] for r in rows], [second.id, first.id])
+        latest, earlier = rows
+        self.assertEqual((latest["kind"], latest["turn"]), ("message", 2))
+        self.assertEqual(
+            (earlier["status"], earlier["name"], earlier["turn"]), ("closed", "review", 1)
+        )
+        self.assertIn("latest [aBc].", latest["snippet"])
+        self.assertNotIn("\x1b", cli(*args))
+        self.assertEqual(json.loads(cli(*args, "--open", "--json")), [latest])
+        self.assertEqual(json.loads(cli(*args, "-C", str(self.project), "--json")), [earlier])
+        self.assertEqual(self.client.search("[abc].", cwd=self.root, limit=1), [latest])
+        self.assertEqual(self.client.search("[abc].", provider="codex"), [])
+        self.assertEqual(self.client.search("[abc].", since="2099-01-01"), [])
+        self.assertEqual(self.client.search("fix .*"), [])
+        for row in rows:
+            self.assertEqual(row["source"], "managed")
+            hit = next(Session(row["ref"]).events(after=row["after"]))
+            self.assertEqual(
+                (hit["turn"], hit["at"], hit["kind"]), (row["turn"], row["at"], "message")
+            )
+        self.assertEqual(invoke(self.client, "search", {"query": "[abc]."}), rows)
+
+    def test_search_input_errors(self):
+        for args in (["  "], ["a" * 257], ["abc", "--since", "recently"], ["abc", "-n", "101"]):
+            self.assertIn("error", json.loads(cli("search", *args, "--json", code=1)))
+        self.assertEqual(cli("search", "absent", "--json"), "[]")
+        self.assertIn("No matching sessions", cli("search", "absent"))
+
     def test_prime_is_offline_and_self_contained(self):
         skill = Path(cli("prime", "--path"))
         self.assertTrue(skill.is_absolute())
@@ -281,6 +324,7 @@ class Integration(PortTestCase):
                 "providers",
                 "new",
                 "list",
+                "search",
                 "show",
                 "send",
                 "wait",
