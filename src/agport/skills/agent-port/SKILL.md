@@ -5,9 +5,9 @@ description: Coordinate persistent local Codex and Claude Code sessions with age
 
 # Supervise sessions with agent-port
 
-For user-level setup, run `agp skill install` once. Check links with `agp skill status`.
+Run `agp skill install` once. Check links with `agp skill status`.
 
-Check `agp providers --json` or MCP `providers`. Choose `--backend exec` for one process per turn, `protocol` for persistent structured sessions or `pty` for interactive work with an operator. Use `agp attach ID -i` during a PTY turn. Ctrl-] detaches.
+Check `agp providers --json` or MCP `providers`. Choose `--backend exec` for one process per turn, `protocol` for persistent sessions or `pty` for interactive work. Use `agp attach ID -i` during a PTY turn. Ctrl-] detaches.
 
 1. **Check progress.** Run `agp overview --json` or MCP `overview`. Check attention first. A completed turn may still leave work. Find history with `agp search "phrase" --json`. Check provider, directory and parent before reuse. Leave unrelated sessions alone.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Choose `claude` for Claude Code or `echo` for an offline test. Give each worker a scope, checks and a concise deliverable. Set a delegation limit. Save the returned **id and turn**.
@@ -17,7 +17,7 @@ Check `agp providers --json` or MCP `providers`. Choose `--backend exec` for one
 
 Operator `agp wait REF -t 60` reads native replies. Add `--next` for a new one. `agp send REF "task" --wait` adopts saved chats or uses live input. Claude posts are unconfirmed. Inspect before retrying.
 
-Operator `agp new` creates a root. Use injected MCP `new` or Python `parent.spawn(...)` for a child in the same workspace.
+Operator `agp new` creates a root. Injected MCP `new` or Python `parent.spawn(...)` creates a child. Check automatic idle upgrades with `agp status`.
 
 Injected MCP sees descendants only. Pass IDs as `session`. Repeat `wait` on `running`. During your turn use `report(state="blocked", summary="Need test data")` for blockers, or report `needs-input`, `working` or `done`.
 

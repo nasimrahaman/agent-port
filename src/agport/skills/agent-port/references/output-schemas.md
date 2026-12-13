@@ -17,7 +17,7 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | `attach`, `inspect --follow` | One JSON event per line. |
 | `diff` | String with short Git status and tracked diff against HEAD. Truncated after 250,000 characters. |
 | `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume` and `steer`. Installation checks the daemon's PATH. Authentication and version compatibility are separate. |
-| `status`, `start` | Object with daemon `pid`, active turn count `running`, resident process count `processes`, `home`, `max_depth`, `max_children`, `max_jobs`. |
+| `status`, `start` | Object with `client_version`, `daemon_version` (`legacy` through 0.3.1), boolean `upgrade_pending`, daemon `pid`, active turn count `running`, resident process count `processes` if available, `home`, `max_depth`, `max_children`, `max_jobs`. |
 | `prime` | Object with `topic` (null for the guide), `topics` and Markdown `text`. With `--path` only `path` is returned. |
 
 A managed session looks like this immediately after dispatch.

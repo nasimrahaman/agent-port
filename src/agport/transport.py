@@ -7,6 +7,7 @@ Each caller owns the temporary message files and a private completion pipe.
 
 import asyncio
 import errno
+import fcntl
 import json
 import os
 import re
@@ -19,13 +20,16 @@ import threading
 import time
 from pathlib import Path
 
-from .common import PortError, ensure_home, frame
+from .common import PortError, frame
+
+REPLY_TIMEOUT = 75
 
 
-def start(root):
+def start(root, *args, pass_fds=()):
     with (root / "daemon.log").open("ab") as log:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "agport.daemon"],
+            [sys.executable, "-m", "agport.daemon", *args],
+            pass_fds=pass_fds,
             cwd=root,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -36,12 +40,12 @@ def start(root):
     threading.Thread(target=proc.wait, daemon=True).start()
 
 
-def submit(root, ticket, autostart):
+def submit(root, ticket, autostart, channel):
     deadline = time.monotonic() + 5
     next_start = 0
     while True:
         try:
-            fd = os.open(root / "requests", os.O_WRONLY | os.O_NONBLOCK)
+            fd = os.open(root / channel, os.O_WRONLY | os.O_NONBLOCK)
         except OSError as e:
             if e.errno not in (errno.ENOENT, errno.ENXIO):
                 raise
@@ -63,8 +67,7 @@ def submit(root, ticket, autostart):
         time.sleep(0.025)
 
 
-def request(body, autostart):
-    root = ensure_home()
+def exchange(root, body, autostart=False, *, channel="requests", gate=None):
     ticket = secrets.token_hex(16)
     directory = root / ("rpc-" + ticket)
     directory.mkdir(mode=0o700)
@@ -75,8 +78,11 @@ def request(body, autostart):
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(done, selectors.EVENT_READ)
-                submit(root, ticket, autostart)
-                if not selector.select(75):
+                submit(root, ticket, autostart, channel)
+                if gate is not None:
+                    # A long poll must never block another client's submission.
+                    fcntl.flock(gate, fcntl.LOCK_UN)
+                if not selector.select(REPLY_TIMEOUT):
                     raise PortError("Daemon did not reply. Check session state before retrying.")
             reply = json.loads((directory / "out").read_bytes())
         finally:

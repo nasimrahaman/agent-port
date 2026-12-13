@@ -9,7 +9,7 @@ description = "Persistent local coding-agent sessions for humans and other agent
 readme = "README.md"
 requires-python = ">=3.10"
 classifiers = ["Operating System :: POSIX", "Programming Language :: Python :: 3"]
-dependencies = ["websockets>=14,<16"]
+dependencies = ["packaging>=21", "websockets>=14,<16"]
 
 [project.optional-dependencies]
 # Keep existing agport[live] installs valid.

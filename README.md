@@ -30,12 +30,21 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-**Upgrading to 0.3.1** — Let managed turns finish, run `agp stop`, then
-`python -m pip install --upgrade agport`. Run `agp overview --json` to
-start the updated daemon and check progress across sessions. You can now
-[wait for an external reply](#wait-for-an-external-reply) with
-`agp wait REF --timeout 120` or collect a live reply with `agp send REF "task" --wait`.
-Add `--managed` to `ls`, `overview` or `search` to exclude external sessions.
+**Upgrading** — Run `python -m pip install --upgrade agport`, then use
+`agp overview --json` or another daemon-backed operator command.
+AGP reuses an equal or newer daemon and replaces an older one when idle.
+If managed turns are running, the old daemon keeps serving commands. A
+background helper waits for all turns to finish and upgrades it automatically,
+even if the initiating CLI has exited. Features added since the old daemon
+started may be unavailable until the upgrade finishes.
+
+`agp status --json` reports `client_version`, `daemon_version` and
+`upgrade_pending` without starting or replacing the daemon. Versions through
+0.3.1 report no version and appear as `legacy`. Use `agp start` to trigger
+the check explicitly. Child agents and Python clients with `autostart=False`
+cannot trigger upgrades. A replacement inherits the upgrading client's startup
+environment. Session IDs, turns and answers survive. Idle provider processes
+close and resume on demand.
 
 The first session starts the daemon. The built-in `echo` provider returns its input
 locally so you can test the whole path without signing in or spending tokens.
@@ -66,10 +75,8 @@ sessions run concurrently.
 
 ## Choose how a session runs
 
-Backend selection is available in `agport` 0.2.0 and later. To upgrade from
-0.1.0, let active turns finish, run `agp stop`, then run
-`python -m pip install --upgrade agport`. The new daemon migrates the
-SQLite journal on startup.
+Backend selection is available in `agport` 0.2.0 and later. When upgrading
+from 0.1.0, the new daemon migrates the SQLite journal on startup.
 
 ```sh
 agp providers --json

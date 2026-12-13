@@ -11,7 +11,7 @@ import secrets
 import signal
 from pathlib import Path
 
-from . import claude_live, native, native_wait, providers, transport
+from . import __version__, claude_live, native, native_wait, providers, transport, upgrade
 from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
 from .overview import overview, report
@@ -422,6 +422,7 @@ class Port:
                 return await self.create(scope, **args)
         if op == "status":
             return {
+                "daemon_version": __version__,
                 "pid": os.getpid(),
                 "running": len(self.tasks),
                 "processes": sum(worker.pid is not None for worker in self.workers.values()),
@@ -430,6 +431,22 @@ class Port:
                 "max_children": self.children,
                 "max_jobs": self.jobs,
             }
+        if op == "retire" and scope is None:
+            # Check and stop accepting work in the same event-loop turn. An
+            # operator's earlier status snapshot alone cannot establish idleness.
+            if (
+                args["pid"] != os.getpid()
+                or not upgrade.newer(args["client_version"], __version__)
+                or self.tasks
+                or self.registry.locked()
+                or self.reserved
+                or self.retiring
+                or self.cancelling
+                or self.posting
+            ):
+                return False
+            self.stopping.set()
+            return True
         if op == "stop" and scope is None:
             self.stopping.set()
             async with self.registry:
@@ -545,11 +562,15 @@ async def serve(depth, children, jobs):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--upgrade-from", type=int, help=argparse.SUPPRESS)
     for name, default in [("depth", 3), ("children", 8), ("jobs", 16)]:
         parser.add_argument(
             "--" + name, type=int, default=int(os.getenv("AGP_MAX_" + name.upper(), default))
         )
     args = parser.parse_args()
+    pid = vars(args).pop("upgrade_from")
+    if pid is not None:
+        return upgrade.upgrade_when_idle(pid)
     if args.depth < 0 or args.children < 0 or args.jobs < 1:
         parser.error("depth and children must be nonnegative and jobs must be positive")
     asyncio.run(serve(**vars(args)))

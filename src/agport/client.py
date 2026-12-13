@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from .common import LONG_POLL, OVERVIEW_BYTES, PortError, TurnError
-from .transport import request
+from .upgrade import request
 
 
 class NativeWaitTimeout(TimeoutError):

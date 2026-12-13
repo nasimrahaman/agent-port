@@ -23,6 +23,7 @@ For a quiet PTY turn, ask the operator to inspect `agp attach ID -i`. The provid
 
 ## Native sessions and daemon recovery
 
+- If a new command fails after upgrading, check `agp status --json`. Use `agp start` to request an upgrade from an older or `legacy` daemon. While `upgrade_pending` is true the old daemon still handles requests. Let active turns finish. Check the original session and turn before resending anything.
 - For missing native sessions, check host, OS account, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` at daemon startup. Try `agp discover --all --json` for saved history. Open or unverifiable owners block adoption. Wait for release.
 - An empty native page can indicate buffered output or missing history. Use the returned byte cursor to continue. If a transcript was truncated, inspect a fresh tail without a cursor.
 - The daemon uses a private, user-owned `AGP_HOME` (default `~/.agent-port`, mode 0700). Check `agp status` and the private `daemon.log`. Most operator commands auto-start the daemon. A restart marks unfinished turns interrupted. Check for orphaned provider processes and partial work after a crash.

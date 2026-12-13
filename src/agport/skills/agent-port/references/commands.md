@@ -92,4 +92,6 @@ Use `agp send REF "task" --json` with a `claude:` or `codex:` ID. Python `Client
 
 Only when explicitly requested, use `agp send claude:ID "short message" --tmux` for direct user input into an idle Linux tmux pane. This presses Enter. It is unavailable through MCP. Never retry an uncertain post through tmux.
 
-Most CLI requests start the local daemon as needed. `agp status --json` checks an existing daemon. `agp start` starts it explicitly. `agp stop` interrupts all active managed turns. `agp mcp` serves stdio tools. `agp dashboard` prints a private loopback URL. Treat dashboard snapshots, journals and transcripts as sensitive.
+Most operator requests and `agp start` start the local daemon as needed. They upgrade older daemons immediately when idle or automatically after running turns finish. They reuse matching and newer versions. Scoped agents and Python clients with `autostart=False` skip upgrades.
+
+`agp status --json` inspects versions and pending upgrades without starting or replacing a daemon. `agp stop` interrupts all active managed turns and cancels any pending upgrade. `agp mcp` serves stdio tools. `agp dashboard` prints a private loopback URL. Treat dashboard snapshots, journals and transcripts as sensitive.

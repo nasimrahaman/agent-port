@@ -138,8 +138,8 @@ def parser():
     )
     command("diff", "show Git status and tracked changes against HEAD", True)
     command("close", "archive an idle session, retaining its files and journal", True)
-    command("start", "start the daemon if needed")
-    command("status", "inspect the daemon without starting it")
+    command("start", "start the daemon or upgrade an older one when idle")
+    command("status", "inspect versions and pending upgrades without starting or restarting")
     command("stop", "stop the daemon and interrupt running turns")
     mcp = sub.add_parser("mcp", help="serve tools over standard input/output")
     mcp.add_argument(
@@ -173,9 +173,10 @@ def output(result, as_json):
                 f"{r.get('turn', '-')!s:>4}  {r.get('parent') or '-':12}  {r['cwd']}"
             )
     elif isinstance(result, dict):
+        width = max([12, *map(len, result)])
         for key, value in result.items():
             if value is not None:
-                print(f"{key:12} {value}")
+                print(f"{key:{width}} {value}")
     else:
         print(result)
 

@@ -24,6 +24,9 @@ def read():
 
 
 def exercise(prompt):
+    if prompt == "wait-for-file":
+        while not os.path.exists("finish"):
+            time.sleep(0.025)
     if prompt == "sleep":
         time.sleep(60)
     if prompt == "eof":
