@@ -55,10 +55,10 @@ sessions run concurrently.
 
 ## Choose how a session runs
 
-Backend selection is available from this checkout. Install with
-`python -m pip install -e .` for these commands. When upgrading an existing
-port, finish any active work before stopping the old daemon. The new daemon
-migrates its SQLite journal on startup.
+Backend selection is available in `agport` 0.2.0 and later. To upgrade from
+0.1.0, let active turns finish, run `agp stop`, then run
+`python -m pip install --upgrade agport`. The new daemon migrates the
+SQLite journal on startup.
 
 ```sh
 agp providers --json
