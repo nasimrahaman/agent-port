@@ -121,6 +121,15 @@ class NativeSessions(unittest.TestCase):
         session.close()
         self.assertEqual(len(self.client.discover()), 1)
 
+    def test_backend_choice_for_adoption(self):
+        ref = "claude:" + CLAUDE
+        s = Session.adopt(ref, backend="pty")
+        self.assertEqual(s.info()["backend"], "pty")
+        self.assertEqual(self.client.adopt(ref)["id"], s.id)
+        with self.assertRaisesRegex(PortError, "different backend"):
+            self.client.adopt(ref, backend="protocol")
+        self.assertEqual(s.info()["turn"], 0)
+
     def test_concurrent_adoption(self):
         with ThreadPoolExecutor(4) as pool:
             rows = list(pool.map(self.client.adopt, [CODEX] * 5))

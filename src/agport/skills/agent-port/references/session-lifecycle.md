@@ -14,7 +14,9 @@ Start with `agp ls --json`. Match the task, provider, parent and workspace. Chec
 
 Prefer a new session for independent review, a different provider or workspace, or an unrelated task. Reuse an existing one when the prior reasoning, tool results or workspace matter. A new child gets its own conversation. Include the context it needs in the prompt.
 
-Each active provider turn runs a native process. The daemon stores the provider conversation ID to resume on later sends. The provider also needs its own local history. A disconnected client can return later and wait by managed ID and turn.
+The daemon launches the provider on the first prompt. `exec` releases it after each turn. `protocol` and `pty` reuse it until close, cancellation, failure, daemon shutdown or eviction of an idle worker at the process limit. The daemon stores the native conversation ID to resume on later sends. The provider also needs its own local history. A disconnected client can return later and wait by managed ID and turn.
+
+Use `protocol` for structured multi-turn work. Choose `pty` when a human needs the real provider terminal. The operator can run `agp attach ID -i` during an active turn. Ctrl-] detaches, Ctrl-C interrupts. Use normal `agp send` for follow-ups. The initial PTY prompt may appear in process listings. Keep PTY input under 128 KiB and avoid terminal control codes.
 
 ## Native conversations
 

@@ -12,7 +12,8 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | `logs`, MCP `events` | Array of events, oldest first within the page. |
 | `attach`, `inspect --follow` | One JSON event per line. |
 | `diff` | String with short Git status and tracked diff against HEAD. Truncated after 250,000 characters. |
-| `status`, `start` | Object with `pid`, `running`, `home`, `max_depth`, `max_children`, `max_jobs`. |
+| `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume` and `steer`. Installation checks the daemon's PATH. Authentication and version compatibility are separate. |
+| `status`, `start` | Object with daemon `pid`, active turn count `running`, resident process count `processes`, `home`, `max_depth`, `max_children`, `max_jobs`. |
 | `prime` | Object with `topic` (null for the guide), `topics` and Markdown `text`. With `--path` only `path` is returned. |
 
 A managed session looks like this immediately after dispatch.
@@ -20,13 +21,13 @@ A managed session looks like this immediately after dispatch.
 ```json
 {
   "id": "abc123def456", "name": "review", "parent": null,
-  "provider": "echo", "model": null, "cwd": "/tmp/project",
+  "provider": "echo", "backend": "exec", "model": null, "cwd": "/tmp/project",
   "branch": null, "native_id": null, "created": 1750000000.1,
   "closed": null, "turn": 1, "status": "running", "updated": 1750000000.2
 }
 ```
 
-The stable `id` survives closing. A name can be reused. `turn` starts at 0 before the first prompt. `updated` reflects lifecycle changes and may stay constant while tools run. Session status is `idle`, `closed` or the latest turn status.
+The stable `id` survives closing. A name can be reused. `turn` starts at 0 before the first prompt. `updated` reflects lifecycle changes and may stay constant while tools run. Session status is `idle`, `closed` or the latest turn status. Managed `show` and `ls` rows include `pid`, which is null when no provider process is resident.
 
 ```json
 {

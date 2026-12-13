@@ -1,4 +1,4 @@
-"""One child process per turn. Native session IDs carry context across processes."""
+"""Managed provider processes, one active turn at a time per session."""
 
 import asyncio
 import json
@@ -9,7 +9,8 @@ from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 
-from .common import MAX_FRAME, PortError, frame, home
+from . import __version__
+from .common import MAX_FRAME, PortError, frame, home, select_backend
 
 
 @dataclass
@@ -21,6 +22,7 @@ class Launch:
 
 def launch(session):
     sid = session["id"]
+    backend = select_backend(session["provider"], session.get("backend"))
     env = dict(os.environ, AGP_HOME=str(home()), AGP_PARENT=sid)
     server = {
         "command": sys.executable,
@@ -31,19 +33,23 @@ def launch(session):
         "Wait for their results and check their work. Only delegate when useful."
     )
     if session["provider"] == "claude":
-        argv = [
-            "claude",
-            "-p",
-            "--verbose",
-            "--output-format",
-            "stream-json",
-            "--mcp-config",
-            json.dumps({"mcpServers": {"agp": server}}),
-            "--append-system-prompt",
-            hint,
-            "--allowedTools",
-            "mcp__agp__*",
-        ]
+        argv = ["claude"]
+        if backend == "exec":
+            argv.append("-p")
+        if backend == "protocol":
+            argv.extend(["--input-format", "stream-json"])
+        if backend != "pty":
+            argv.extend(["--verbose", "--output-format", "stream-json"])
+        argv.extend(
+            [
+                "--mcp-config",
+                json.dumps({"mcpServers": {"agp": server}}),
+                "--append-system-prompt",
+                hint,
+                "--allowedTools",
+                "mcp__agp__*",
+            ]
+        )
         if session["native_id"]:
             argv.extend(["--resume", session["native_id"]])
         if session["model"]:
@@ -58,12 +64,29 @@ def launch(session):
             + ",".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in server.items())
             + "}"
         )
-        argv = ["codex", "app-server", "-c", config]
+        if backend == "protocol":
+            argv = ["codex", "app-server", "-c", config]
+        else:
+            argv = ["codex", "-c", config]
+            if backend == "exec":
+                argv.extend(["-a", "never", "exec", "--json", "--sandbox", "workspace-write"])
+            else:
+                # The TUI must own its local session rather than joining a shared daemon.
+                argv.append("--no-daemon")
+            if session["model"]:
+                argv.extend(["--model", session["model"]])
+            if session["native_id"]:
+                argv.extend(["resume", session["native_id"]])
+            if backend == "exec":
+                argv.append("-")
     return Launch(argv, session["cwd"], env)
 
 
 async def terminate(proc):
     """Stop the whole group, including MCP helpers, even on a cancelled turn."""
+    # An idle process may have exited long ago and its PID may have been recycled.
+    if proc.returncode is not None:
+        return
     if proc.stdin:
         proc.stdin.close()
     # Give the harness time to flush history on EOF. Bound the grace period
@@ -103,10 +126,25 @@ async def write(proc, data):
     await proc.stdin.drain()
 
 
-async def claude(proc, prompt, emit):
+async def send_text(proc, prompt):
     proc.stdin.write(prompt.encode())
     await proc.stdin.drain()
     proc.stdin.close()
+
+
+async def claude(proc, prompt, emit, streaming):
+    if streaming:
+        await write(
+            proc,
+            {
+                "type": "user",
+                "message": {"role": "user", "content": prompt},
+                "parent_tool_use_id": None,
+                "session_id": "",
+            },
+        )
+    else:
+        await send_text(proc, prompt)
     while True:
         event = await receive(proc)
         kind = event.get("type")
@@ -126,12 +164,38 @@ async def claude(proc, prompt, emit):
             return event.get("result", "")
 
 
+async def codex_exec(proc, prompt, emit):
+    await send_text(proc, prompt)
+    answer = ""
+    while True:
+        event = await receive(proc)
+        kind = event.get("type")
+        if kind == "thread.started":
+            emit("native", event["thread_id"])
+        elif kind == "item.completed":
+            item = event["item"]
+            if item["type"] == "agent_message":
+                answer = item["text"]
+                emit("message", answer)
+            elif item["type"] in (
+                "command_execution",
+                "file_change",
+                "mcp_tool_call",
+                "web_search",
+            ):
+                emit("tool", item.get("tool") or item["type"])
+        elif kind == "turn.failed":
+            raise PortError((event.get("error") or {}).get("message") or "Codex turn failed")
+        elif kind == "turn.completed":
+            return answer
+
+
 class Codex:
     """Small sequential app-server client. Server requests can interleave with responses."""
 
-    def __init__(self, proc, emit):
+    def __init__(self, proc):
         self.proc = proc
-        self.emit = emit
+        self.thread = None
         self.serial = 0
         self.early = deque()
 
@@ -172,7 +236,7 @@ class Codex:
         await self.request(
             "initialize",
             {
-                "clientInfo": {"name": "agport", "version": "0.1.0", "title": "agent-port"},
+                "clientInfo": {"name": "agport", "version": __version__, "title": "agent-port"},
             },
         )
         await write(self.proc, {"method": "initialized"})
@@ -192,8 +256,11 @@ class Codex:
         self.emit("native", thread)
         return thread
 
-    async def run(self, session, prompt):
-        thread = await asyncio.wait_for(self.start(session), 60)
+    async def run(self, session, prompt, emit):
+        self.emit = emit
+        if self.thread is None:
+            self.thread = await asyncio.wait_for(self.start(session), 60)
+        thread = self.thread
         result = await self.request(
             "turn/start",
             {
@@ -248,13 +315,31 @@ class Codex:
                 return answer
 
 
-async def run(session, prompt, emit):
-    if session["provider"] == "echo":
-        emit("message", prompt)
-        return prompt
-    spec = launch(session)
-    try:
-        proc = await asyncio.create_subprocess_exec(
+class Worker:
+    """A session's live process. The journal owns the durable resume ID."""
+
+    def __init__(self):
+        self.proc = None
+        self.stderr = None
+        self.tail = bytearray()
+        self.codex = None
+        self.terminal = None
+
+    @property
+    def pid(self):
+        if self.proc and self.proc.returncode is None:
+            return self.proc.pid
+        return None
+
+    async def start(self, session, prompt):
+        spec = launch(session)
+        if session["backend"] == "pty":
+            from .terminal import Terminal
+
+            self.terminal = Terminal()
+            self.proc = await self.terminal.start(spec, session, prompt)
+            return
+        self.proc = await asyncio.create_subprocess_exec(
             *spec.argv,
             cwd=spec.cwd,
             env=spec.env,
@@ -264,25 +349,41 @@ async def run(session, prompt, emit):
             stderr=asyncio.subprocess.PIPE,
             limit=MAX_FRAME,
         )
-    except FileNotFoundError as e:
-        raise PortError(f"Missing executable or working directory: {e.filename}") from e
-    tail = bytearray()
-    stderr = asyncio.create_task(collect_stderr(proc.stderr, tail))
-    try:
-        if session["provider"] == "claude":
-            return await claude(proc, prompt, emit)
-        return await Codex(proc, emit).run(session, prompt)
-    except (PortError, BrokenPipeError, ConnectionResetError) as e:
-        if proc.stdout.at_eof() and tail:
-            raise PortError(f"{e}: {tail.decode(errors='replace').strip()}") from e
-        raise
-    finally:
-        cleanup = asyncio.create_task(terminate(proc))
+        self.stderr = asyncio.create_task(collect_stderr(self.proc.stderr, self.tail))
+        if session["provider"] == "codex" and session["backend"] == "protocol":
+            self.codex = Codex(self.proc)
+
+    async def run(self, session, prompt, emit):
+        first = self.proc is None
+        self.tail.clear()
+        if first:
+            await self.start(session, prompt)
+        try:
+            if self.terminal:
+                return await self.terminal.turn(self.proc, prompt, emit, first=first)
+            if self.codex:
+                return await self.codex.run(session, prompt, emit)
+            if session["provider"] == "claude":
+                return await claude(self.proc, prompt, emit, session["backend"] == "protocol")
+            return await codex_exec(self.proc, prompt, emit)
+        except (PortError, BrokenPipeError, ConnectionResetError) as e:
+            if self.tail and self.proc.stdout and self.proc.stdout.at_eof():
+                raise PortError(f"{e}: {self.tail.decode(errors='replace').strip()}") from e
+            raise
+
+    async def close(self):
+        # Even cancellation during normal cleanup must reap the process group.
+        if self.terminal:
+            self.terminal.close()
+        if not self.proc:
+            return
+        cleanup = asyncio.create_task(terminate(self.proc))
         try:
             await asyncio.shield(cleanup)
         except asyncio.CancelledError:
             await cleanup
             raise
         finally:
-            stderr.cancel()
-            await asyncio.gather(stderr, return_exceptions=True)
+            if self.stderr:
+                self.stderr.cancel()
+                await asyncio.gather(self.stderr, return_exceptions=True)

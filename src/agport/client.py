@@ -19,7 +19,20 @@ class Client:
         except OSError as e:
             raise PortError(f"Daemon connection failed: {e}") from e
 
-    def create(self, provider, *, name=None, cwd=None, model=None, prompt=None, worktree=False):
+    def providers(self):
+        return self.call("providers")
+
+    def create(
+        self,
+        provider,
+        *,
+        name=None,
+        cwd=None,
+        model=None,
+        prompt=None,
+        worktree=False,
+        backend=None,
+    ):
         if cwd is not None or not self.parent:
             cwd = str(Path(cwd or ".").expanduser().resolve())
         return self.call(
@@ -30,6 +43,7 @@ class Client:
             model=model,
             prompt=prompt,
             worktree=worktree,
+            backend=backend,
         )
 
     def list(self, *, all=False, native=False):
@@ -44,8 +58,8 @@ class Client:
     def inspect(self, ref, *, after=None, limit=30):
         return self.call("inspect", session=ref, after=after, limit=limit)
 
-    def adopt(self, ref, *, name=None):
-        return self.call("adopt", session=ref, name=name)
+    def adopt(self, ref, *, name=None, backend=None):
+        return self.call("adopt", session=ref, name=name, backend=backend)
 
     def native_send(self, ref, prompt):
         return self.call("native_send", session=ref, prompt=prompt)
@@ -88,9 +102,9 @@ class Session:
         return session
 
     @classmethod
-    def adopt(cls, ref, *, name=None, client=None):
+    def adopt(cls, ref, *, name=None, client=None, backend=None):
         client = client or Client()
-        return cls(client.adopt(ref, name=name)["id"], client=client)
+        return cls(client.adopt(ref, name=name, backend=backend)["id"], client=client)
 
     def spawn(self, provider, **options):
         """Delegate to a child of this session, inheriting its workspace."""

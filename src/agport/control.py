@@ -3,6 +3,7 @@
 import asyncio
 import json
 
+from . import __version__
 from .common import MAX_FRAME, PortError
 from .native import provider_home
 
@@ -22,7 +23,7 @@ async def command(socket, sid, prompt):
                 raise PortError(msg["error"]["message"])
             return msg["result"]
 
-    await request("initialize", clientInfo={"name": "agport", "version": "0.1.0"})
+    await request("initialize", clientInfo={"name": "agport", "version": __version__})
     await socket.send(json.dumps({"method": "initialized"}))
     # thread/read is metadata-only. Never resume here or override the owner's
     # sandbox, model or approval policy.

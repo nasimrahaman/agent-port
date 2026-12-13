@@ -12,7 +12,7 @@ import signal
 from pathlib import Path
 
 from . import native, providers, transport
-from .common import LONG_POLL, PROVIDERS, PortError, ensure_home, frame
+from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
 from .store import Store
 
@@ -49,9 +49,17 @@ async def diff(cwd):
     return data[:250000] + ("\n[truncated]" if len(data) > 250000 else "")
 
 
-def check_prompt(prompt):
+def check_prompt(prompt, backend=None):
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 250000:
         raise PortError("Expected a nonempty prompt of at most 250000 characters")
+    if backend == "pty":
+        if any((ord(c) < 32 and c not in "\t\n\r") or c == "\x7f" for c in prompt):
+            raise PortError("PTY prompts cannot contain terminal control characters")
+        # A cold start uses a positional argument, subject to the OS argument limit.
+        if len(prompt.encode()) >= 131072:
+            raise PortError(
+                "PTY prompts must be smaller than 128 KiB. Use protocol for larger prompts."
+            )
 
 
 def descendants(rows, root):
@@ -74,6 +82,8 @@ class Port:
         self.store = Store(root / "port.db")
         self.depth, self.children, self.jobs = depth, children, jobs
         self.tasks = {}
+        self.workers = {}
+        self.retiring = set()
         self.reserved = 0
         self.changed = asyncio.Event()
         self.stopping = asyncio.Event()
@@ -94,14 +104,57 @@ class Port:
         self.store.emit(sid, number, kind, text)
         self.notify()
 
+    def describe(self, row):
+        worker = self.workers.get(row["id"])
+        return {**row, "pid": worker.pid if worker else None}
+
+    async def release(self, sid):
+        worker = self.workers.pop(sid, None)
+        if worker:
+            self.retiring.add(sid)
+            try:
+                await worker.close()
+            finally:
+                self.retiring.discard(sid)
+
+    async def shutdown(self):
+        await self.cancel(list(self.tasks))
+        await asyncio.gather(*(self.release(sid) for sid in list(self.workers)))
+
+    async def run_turn(self, session, number, prompt):
+        sid = session["id"]
+
+        def emit(kind, text):
+            self.record(sid, number, kind, text)
+
+        if session["provider"] == "echo":
+            emit("message", prompt)
+            return prompt
+        if sid in self.workers and self.workers[sid].pid is None:
+            await self.release(sid)
+        worker = self.workers.pop(sid, None)
+        if worker is None:
+            # Keep resident processes bounded. Active workers never get evicted.
+            if len(self.workers) >= self.jobs:
+                idle = next(key for key in self.workers if key not in self.tasks)
+                await self.release(idle)
+            worker = providers.Worker()
+        self.workers[sid] = worker
+        keep = False
+        try:
+            answer = await worker.run(session, prompt, emit)
+            if not isinstance(answer, str) or len(answer) > 500000:
+                raise PortError("Invalid or oversized provider answer")
+            keep = session["backend"] != "exec" and worker.pid is not None
+            return answer
+        finally:
+            if not keep:
+                await self.release(sid)
+
     async def drive(self, session, number, prompt):
         sid = session["id"]
         try:
-            answer = await providers.run(
-                session, prompt, lambda k, t: self.record(sid, number, k, t)
-            )
-            if not isinstance(answer, str) or len(answer) > 500000:
-                raise PortError("Invalid or oversized provider answer")
+            answer = await self.run_turn(session, number, prompt)
             self.store.finish(sid, number, "completed", answer=answer)
         except asyncio.CancelledError:
             self.store.finish(sid, number, "interrupted", error="Turn interrupted")
@@ -111,15 +164,17 @@ class Port:
             self.notify()
 
     def send(self, session, prompt):
-        check_prompt(prompt)
+        check_prompt(prompt, session["backend"])
         sid, number = session["id"], session["turn"] + 1
         if session["closed"]:
             raise PortError("Session closed")
+        if sid in self.retiring:
+            raise PortError("Provider process is stopping. Retry after it exits.")
         if session["status"] == "running":
             raise PortError("Turn already running. Wait or interrupt first.")
         if len(self.tasks) + self.reserved >= self.jobs:
             raise PortError("Concurrent turn limit reached")
-        if session["native_id"] and self.store.adopted(sid):
+        if session["native_id"] and self.store.adopted(sid) and not self.describe(session)["pid"]:
             item = native.resolve(session["provider"] + ":" + session["native_id"])
             if item.status != "saved" or item.cwd != session["cwd"]:
                 raise PortError("Native session is open, unverifiable or has changed workspace")
@@ -158,16 +213,23 @@ class Port:
         return row
 
     async def create(
-        self, scope, provider, cwd=None, name=None, prompt=None, model=None, worktree=False
+        self,
+        scope,
+        provider,
+        cwd=None,
+        name=None,
+        prompt=None,
+        model=None,
+        worktree=False,
+        backend=None,
     ):
-        if provider not in PROVIDERS:
-            raise PortError(f"Unknown provider. Choose from {', '.join(PROVIDERS)}")
+        backend = select_backend(provider, backend)
         if model is not None and (
             not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][\w.:/-]{0,127}", model)
         ):
             raise PortError("Invalid model")
         if prompt is not None:
-            check_prompt(prompt)
+            check_prompt(prompt, backend)
         parent = self.ancestor(scope)
         if parent:
             if cwd is not None:
@@ -202,7 +264,7 @@ class Port:
             finally:
                 self.reserved -= int(prompt is not None)
             cwd = path
-        session = self.store.create(sid, name, scope, provider, model, cwd, branch)
+        session = self.store.create(sid, name, scope, provider, model, cwd, branch, backend=backend)
         if prompt:
             return self.send(session, prompt)
         return session
@@ -255,7 +317,10 @@ class Port:
             owner = self.owners().get(item.ref)
             if owner:
                 if op == "adopt":
-                    return self.store.get(owner)
+                    row = self.store.get(owner)
+                    if args.get("backend") not in (None, row["backend"]):
+                        raise PortError("Existing session uses a different backend")
+                    return row
                 raise PortError(f"Use managed session {owner}")
             if op == "adopt":
                 if item.status != "saved":
@@ -277,6 +342,7 @@ class Port:
                     item.cwd,
                     None,
                     native_id=item.native_id,
+                    backend=args.get("backend"),
                 )
         if op == "native_send":
             check_prompt(args["prompt"])
@@ -286,6 +352,8 @@ class Port:
     async def dispatch(self, op, scope=None, **args):
         if self.stopping.is_set():
             raise PortError("Daemon stopping")
+        if op == "providers":
+            return capabilities()
         if op in ("discover", "inspect", "adopt", "native_send", "native_interrupt"):
             if scope is not None:
                 raise PortError("Native sessions are only accessible to the operator")
@@ -299,6 +367,7 @@ class Port:
             return {
                 "pid": os.getpid(),
                 "running": len(self.tasks),
+                "processes": sum(worker.pid is not None for worker in self.workers.values()),
                 "home": str(self.root),
                 "max_depth": self.depth,
                 "max_children": self.children,
@@ -307,7 +376,7 @@ class Port:
         if op == "stop" and scope is None:
             self.stopping.set()
             async with self.registry:
-                await self.cancel(list(self.tasks))
+                await self.shutdown()
             return "Stopped"
         parent = self.ancestor(scope)
         if op == "list":
@@ -315,14 +384,21 @@ class Port:
             if parent:
                 visible = descendants(rows, scope) - {scope}
                 rows = [r for r in rows if r["id"] in visible]
-            return rows
+            return [self.describe(row) for row in rows]
 
         row = self.store.get(args["session"])
         sid = row["id"]
         if parent and sid not in descendants(self.store.sessions(True), scope) - {scope}:
             raise PortError("Only child sessions and their descendants are accessible")
         if op == "show":
-            return row
+            return self.describe(row)
+        if op == "terminal":
+            if parent:
+                raise PortError("Only the operator can attach interactively")
+            worker = self.workers.get(sid)
+            if not worker or not worker.terminal or row["status"] != "running":
+                raise PortError("Interactive attachment requires a running PTY turn")
+            return worker.terminal.exchange(row["turn"], args)
         if op == "send":
             return self.send(row, args["prompt"])
         if op == "diff":
@@ -352,6 +428,8 @@ class Port:
             return await self.poll(events, args.get("timeout", 0))
         if op == "interrupt":
             async with self.registry:
+                if "turn" in args and self.store.get(sid)["turn"] != args["turn"]:
+                    raise PortError("Turn changed before interruption")
                 ids = descendants(self.store.sessions(), sid) if args.get("tree") else {sid}
                 await self.cancel(ids)
             return self.store.get(sid)
@@ -361,6 +439,7 @@ class Port:
                     raise PortError("Interrupt running turns and close child sessions first")
                 if not self.store.get(sid)["closed"]:
                     self.store.close(sid)
+                    await self.release(sid)
                     self.notify()
                 return self.store.get(sid)
         raise PortError("Unknown operation")
@@ -396,7 +475,7 @@ async def serve(depth, children, jobs):
             loop.add_signal_handler(sig, port.stopping.set)
         await transport.listen(root, port)
         async with port.registry:
-            await port.cancel(list(port.tasks))
+            await port.shutdown()
         port.store.db.close()
 
 

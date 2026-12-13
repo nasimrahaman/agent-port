@@ -4,7 +4,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .common import PortError
+from .common import DEFAULT_BACKENDS, PortError, select_backend
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -12,7 +12,7 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, name TEXT, parent TEXT REFERENCES sessions(id),
     provider TEXT NOT NULL, model TEXT, cwd TEXT NOT NULL, branch TEXT,
-    native_id TEXT, created REAL NOT NULL, closed REAL
+    native_id TEXT, created REAL NOT NULL, closed REAL, backend TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS live_names ON sessions(name) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS turns (
@@ -40,6 +40,17 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        if "backend" not in {r["name"] for r in self.db.execute("PRAGMA table_info(sessions)")}:
+            # Port 0.1.0 stored only the provider. Keep its original launch interfaces.
+            with self.db:
+                self.db.execute("BEGIN")
+                self.db.execute(
+                    "ALTER TABLE sessions ADD COLUMN backend TEXT NOT NULL DEFAULT 'exec'"
+                )
+                for provider, backend in DEFAULT_BACKENDS.items():
+                    self.db.execute(
+                        "UPDATE sessions SET backend=? WHERE provider=?", (backend, provider)
+                    )
         for row in self.db.execute(
             "SELECT session,turn FROM turns WHERE status='running'"
         ).fetchall():
@@ -65,11 +76,26 @@ class Store:
             (sid, number, time.time(), kind, text),
         )
 
-    def create(self, sid, name, parent, provider, model, cwd, branch, *, native_id=None):
+    def create(
+        self, sid, name, parent, provider, model, cwd, branch, *, native_id=None, backend=None
+    ):
+        backend = select_backend(provider, backend)
         with self.db:
             self.db.execute(
-                "INSERT INTO sessions(id,name,parent,provider,model,cwd,branch,created,native_id) VALUES(?,?,?,?,?,?,?,?,?)",
-                (sid, name, parent, provider, model, str(cwd), branch, time.time(), native_id),
+                "INSERT INTO sessions(id,name,parent,provider,model,cwd,branch,created,native_id,backend) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    sid,
+                    name,
+                    parent,
+                    provider,
+                    model,
+                    str(cwd),
+                    branch,
+                    time.time(),
+                    native_id,
+                    backend,
+                ),
             )
             self.log(sid, 0, "created", provider)
             if native_id:

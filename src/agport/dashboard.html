@@ -92,7 +92,7 @@ async function refresh() {
         btn.onclick=()=>{selected=row.id; refresh()};
         const line=node("div","","line");
         line.append(node("i","",row.status),node("span",row.name||row.id));
-        btn.append(line,node("small",row.provider+" · "+(row.provider_state||row.status)+" · "+(row.turn??"native")));
+        btn.append(line,node("small",[row.provider,row.backend,row.provider_state||row.status,row.turn??"native"].filter(v=>v!=null).join(" · ")));
         el("tree").append(btn);
         branch(row.id,depth+1);
       }
@@ -101,7 +101,7 @@ async function refresh() {
     for(const s of visible) if(!ids.has(s.parent)) s.parent=null;
     branch(null,0);
     el("title").textContent=current?.name||selected||"No open sessions";
-    el("meta").textContent=current?[current.provider,current.model,current.provider_state||current.status,current.turn==null?"native":"turn "+current.turn,selected].filter(Boolean).join("  /  "):"Start one with agp new codex";
+    el("meta").textContent=current?[current.provider,current.backend,current.model,current.provider_state||current.status,current.turn==null?"native":"turn "+current.turn,current.pid?"PID "+current.pid:null,selected].filter(Boolean).join("  /  "):"Start one with agp new codex";
     el("path").textContent=current?.cwd||"";
     const journal=el("journal");
     journal.replaceChildren();

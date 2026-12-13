@@ -5,8 +5,9 @@ import json
 import os
 import sys
 
+from . import __version__
 from .client import Client
-from .common import LONG_POLL, PROVIDERS, PortError
+from .common import BACKENDS, LONG_POLL, PROVIDERS, PortError
 from .prime import TOPICS, guide
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -14,7 +15,9 @@ TEXT = {"type": "string"}
 BOOL = {"type": "boolean"}
 NUMBER = {"type": "integer", "minimum": 0}
 SESSION = {"type": "string", "description": "Session ID or name"}
+BACKEND = {**TEXT, "enum": list(BACKENDS), "description": "See providers for supported modes"}
 TOOLS = {
+    "providers": ("List managed providers, default backends and session capabilities.", [], {}),
     "prime": (
         "Read the agent-port operating guide. Omit topic for a quick start.",
         [],
@@ -25,6 +28,7 @@ TOOLS = {
         ["provider"],
         {
             "provider": {"type": "string", "enum": list(PROVIDERS)},
+            "backend": BACKEND,
             "prompt": TEXT,
             "name": TEXT,
             "model": TEXT,
@@ -88,7 +92,7 @@ NATIVE_TOOLS = {
     "adopt": (
         "Register a saved conversation. Use the returned managed id for send and wait.",
         ["session"],
-        {"session": SESSION, "name": TEXT},
+        {"session": SESSION, "name": TEXT, "backend": BACKEND},
     ),
     "native_send": (
         "Start or steer a turn on the existing local Codex daemon.",
@@ -159,7 +163,7 @@ def handle(client, request, *, native=False):
         result = {
             "protocolVersion": version if version in VERSIONS else VERSIONS[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "agent-port", "version": "0.1.0"},
+            "serverInfo": {"name": "agent-port", "version": __version__},
         }
     elif method == "ping":
         result = {}

@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""Offline stand-ins for the two CLI wire protocols. Invoked as real processes."""
+"""Offline provider doubles. Exercise the real pipes, PTYs, hooks and processes."""
 
 import json
 import os
+import shlex
+import subprocess
 import sys
 import time
+import tty
+
+args = sys.argv
+provider = os.path.basename(args[0])
+native = provider + "-thread"
+resume = "--resume" if provider == "claude" else "resume"
 
 
 def emit(**event):
@@ -25,32 +33,53 @@ def exercise(prompt):
         sys.exit(1)
 
 
+def answer(prompt, resumed):
+    return ("resumed:" if resumed else "first:") + prompt
+
+
 def claude():
-    args = sys.argv
-    assert "-p" in args and "stream-json" in args
-    server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["agp"]
-    assert server["args"][-1] == os.environ["AGP_PARENT"]
-    resume = "--resume" in args
-    if resume:
-        assert args[args.index("--resume") + 1] == "claude-thread"
+    streaming = "--input-format" in args
+    assert streaming or "-p" in args
+    assert "--output-format" in args and "stream-json" in args
+    resumed = resume in args
+    while True:
+        prompt = read()["message"]["content"] if streaming else sys.stdin.read()
+        emit(type="system", subtype="init", session_id=native)
+        exercise(prompt)
+        if prompt == "fail":
+            emit(type="result", subtype="error", is_error=True, result="quota exceeded")
+            return
+        text = answer(prompt, resumed)
+        emit(
+            type="assistant",
+            message={
+                "content": [{"type": "tool_use", "name": "Read"}, {"type": "text", "text": text}]
+            },
+        )
+        emit(type="result", subtype="success", result=text)
+        if not streaming or prompt == "exit-after":
+            return
+        resumed = True
+
+
+def codex_exec():
+    assert "--json" in args and args[-1] == "-"
     prompt = sys.stdin.read()
-    emit(type="system", subtype="init", session_id="claude-thread")
+    emit(type="thread.started", thread_id=native)
     exercise(prompt)
     if prompt == "fail":
-        emit(type="result", subtype="error", is_error=True, result="quota exceeded")
+        emit(type="turn.failed", error={"message": "quota exceeded"})
         return
-    answer = ("resumed:" if resume else "first:") + prompt
+    emit(type="item.completed", item={"type": "command_execution"})
     emit(
-        type="assistant",
-        message={
-            "content": [{"type": "tool_use", "name": "Read"}, {"type": "text", "text": answer}]
-        },
+        type="item.completed",
+        item={"type": "agent_message", "text": answer(prompt, resume in args)},
     )
-    emit(type="result", subtype="success", result=answer)
+    emit(type="turn.completed")
 
 
 def codex():
-    assert "app-server" in sys.argv and "mcp_servers.agp" in str(sys.argv)
+    assert "app-server" in args
     init = read()
     assert init["method"] == "initialize"
     emit(id=init["id"], result={})
@@ -58,39 +87,102 @@ def codex():
     start = read()
     assert start["params"]["sandbox"] == "workspace-write"
     assert start["params"]["approvalPolicy"] == "never"
-    thread = "codex-thread"
-    resume = start["method"] == "thread/resume"
-    if resume:
-        assert start["params"]["threadId"] == thread
+    resumed = start["method"] == "thread/resume"
+    if resumed:
+        assert start["params"]["threadId"] == native
     else:
         assert start["method"] == "thread/start"
-    emit(id=start["id"], result={"thread": {"id": thread}})
-    turn = read()
-    assert turn["method"] == "turn/start"
-    prompt = turn["params"]["input"][0]["text"]
-    if prompt != "early":
-        emit(id=turn["id"], result={"turn": {"id": "t"}})
-    if prompt == "sleep":
-        assert read()["method"] == "turn/interrupt"
-        return
-    exercise(prompt)
-    emit(id=33, method="item/commandExecution/requestApproval", params={})
-    assert read()["result"]["decision"] == "decline"
-    params = {"threadId": thread, "turnId": "t"}
-    answer = ("resumed:" if resume else "first:") + prompt
-    for item in [{"type": "commandExecution"}, {"type": "agentMessage", "text": answer}]:
-        emit(method="item/completed", params={**params, "item": item})
-    result = {"id": "t", "status": "completed"}
-    if prompt == "fail":
-        result.update(status="failed", error={"message": "quota exceeded"})
-    emit(method="turn/completed", params={"threadId": thread, "turn": result})
-    if prompt == "early":
-        emit(id=turn["id"], result={"turn": {"id": "t"}})
-    sys.stdin.read()
+    emit(id=start["id"], result={"thread": {"id": native}})
+    for line in sys.stdin:
+        turn = json.loads(line)
+        assert turn["method"] == "turn/start"
+        prompt = turn["params"]["input"][0]["text"]
+        turn_id = str(turn["id"])
+        ack = {"turn": {"id": turn_id}}
+        if prompt != "early":
+            emit(id=turn["id"], result=ack)
+        if prompt == "sleep":
+            assert read()["method"] == "turn/interrupt"
+            return
+        exercise(prompt)
+        emit(id=33, method="item/commandExecution/requestApproval", params={})
+        assert read()["result"]["decision"] == "decline"
+        params = {"threadId": native, "turnId": turn_id}
+        for item in [
+            {"type": "commandExecution"},
+            {"type": "agentMessage", "text": answer(prompt, resumed)},
+        ]:
+            emit(method="item/completed", params={**params, "item": item})
+        result = {"id": turn_id, "status": "completed"}
+        if prompt == "fail":
+            result.update(status="failed", error={"message": "quota exceeded"})
+        emit(method="turn/completed", params={"threadId": native, "turn": result})
+        if prompt == "early":
+            emit(id=turn["id"], result=ack)
+        if prompt == "exit-after":
+            return
+        resumed = True
+
+
+def terminal():
+    assert sys.stdout.isatty() and os.tcgetpgrp(0) == os.getpgrp()
+    assert "-p" not in args and "exec" not in args and "app-server" not in args
+    if provider == "codex":
+        assert "--no-daemon" in args
+        command = json.loads(next(arg[7:] for arg in args if arg.startswith("notify=")))
+    else:
+        hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
+    prompt = args[args.index("--") + 1]
+    resumed = resume in args
+    tty.setraw(0)
+    while True:
+        os.write(1, b"\x1b[32mterminal-ready\x1b[0m")
+        if prompt == "ask":
+            prompt = os.read(0, 1).decode()
+        if prompt == "eof":
+            return
+        exercise(prompt)
+        text = answer(prompt, resumed)
+        if provider == "codex":
+            payload = {
+                "type": "agent-turn-complete",
+                "thread-id": native,
+                "last-assistant-message": text,
+            }
+            subprocess.run([*command, json.dumps(payload)], check=True)
+        else:
+            event = "StopFailure" if prompt == "fail" else "Stop"
+            command = shlex.split(hooks[event][0]["hooks"][0]["command"])
+            payload = {
+                "hook_event_name": event,
+                "session_id": native,
+                "last_assistant_message": text,
+                "error": "quota exceeded",
+            }
+            subprocess.run(command, input=json.dumps(payload).encode(), check=True)
+        if prompt == "exit-after":
+            return
+        data = bytearray()
+        while not data.endswith(b"\x1b[201~\r"):
+            data.extend(os.read(0, 4096))
+        assert data.startswith(b"\x1b[200~")
+        prompt = data[6:-7].decode()
+        resumed = True
 
 
 if __name__ == "__main__":
-    if sys.argv[0].endswith("claude"):
+    if provider == "claude":
+        server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["agp"]
+        assert server["args"][-1] == os.environ["AGP_PARENT"]
+    else:
+        assert "mcp_servers.agp" in str(args) and "agport.mcp" in str(args)
+    if resume in args:
+        assert args[args.index(resume) + 1] == native
+    if sys.stdin.isatty():
+        terminal()
+    elif provider == "claude":
         claude()
+    elif "exec" in args:
+        codex_exec()
     else:
         codex()

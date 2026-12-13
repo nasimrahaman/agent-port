@@ -53,6 +53,63 @@ A session has a stable ID, an optional name, a workspace, and numbered turns.
 the provider conversation. Only one turn can run per session. Different
 sessions run concurrently.
 
+## Choose how a session runs
+
+Backend selection is available from this checkout. Install with
+`python -m pip install -e .` for these commands. When upgrading an existing
+port, finish any active work before stopping the old daemon. The new daemon
+migrates its SQLite journal on startup.
+
+```sh
+agp providers --json
+agp new claude --backend protocol -n plan -p "Summarize the architecture."
+agp new codex --backend exec -n review -p "Review the last commit."
+agp new claude --backend pty -n pair -p "Walk me through the test failures."
+agp attach pair --interactive
+```
+
+| Backend | Codex | Claude Code | Process lifetime |
+| --- | --- | --- | --- |
+| `exec` | `codex exec --json` | `claude -p` (default) | One process per turn |
+| `protocol` | `codex app-server` (default) | Bidirectional `stream-json` | Reused across turns |
+| `pty` | `codex --no-daemon` | Interactive `claude` | Reused in a private pseudoterminal |
+
+Agent-port owns the process group, turn numbers, scheduling and journal for
+all three modes. The first prompt starts the process. Choose the backend once
+with `new` or `adopt`. The built-in `echo` provider runs in-process and accepts
+only `exec`. External sessions remain separate under `discover` and `inspect`.
+
+Use `protocol` for a long conversation with structured tool events and
+`exec` for occasional jobs. Both use the providers' programmatic interfaces.
+For interactive workflows, choose `pty` and use the same `send`, `wait`,
+`interrupt` and `close` commands. `show --json` and `ls --json` include the
+backend and current provider PID when resident. Treat the session ID as the
+stable handle.
+
+### Join an interactive turn
+
+Run `agp attach ID -i` from a local terminal during a PTY turn to see the
+provider UI and respond to prompts. **Ctrl-] detaches. Ctrl-C interrupts
+the managed turn.** Attachment ends when the turn finishes. Use `agp send`
+for the next turn. Only one operator can control a terminal at a time.
+Ordinary `agp attach ID` follows the journal across turns in every backend.
+
+PTY completion comes from [Codex notifications](https://developers.openai.com/codex/config-advanced/#notifications)
+or [Claude Code hooks](https://code.claude.com/docs/en/hooks#stop). Codex's
+process-local `notify` command is replaced for this session. Claude gets
+`Stop` and `StopFailure` hooks through `--settings`. This requires compatible
+provider versions and enabled callbacks. An approval dialog or a missing
+callback can leave a turn waiting. Use a bounded wait, attach to inspect,
+then interrupt if needed. The first completion supplies the native ID.
+Interrupting the first turn before that point can leave no context to resume.
+
+Raw terminal bytes stay in a bounded in-memory buffer. The journal captures
+prompts and reported answers, with less detail about intermediate tools than
+the structured modes. The initial PTY prompt is a command-line argument and
+may be visible in process listings. Keep secrets out of prompts. PTY prompts
+must be under 128 KiB and free of terminal control codes. Use `protocol` for
+larger inputs.
+
 ## Give an agent the operating guide
 
 Tell a new supervisor to **run `agp prime` before using agent-port**. It prints
@@ -218,7 +275,8 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | MCP tool | Purpose |
 | --- | --- |
 | `prime` | Read the agent guide as Markdown. Pass a `topic` for one reference. |
-| `new` | Choose `provider` and optionally `prompt`, `name`, `model`, `worktree`. Standalone clients can pass an absolute `cwd`. |
+| `providers` | Inspect available backends, defaults and CLI installation status. |
+| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`. Standalone clients can pass an absolute `cwd`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
 | `send` | Submit a `prompt` to a `session`. Save the returned `turn`. |
 | `wait` | Pass `session` and `turn`. Wait up to 15 seconds per call. Call again if the status is `running`. |
@@ -235,8 +293,8 @@ also accept `AGP_PARENT` for tools invoked by a supervised process.
 ```python
 from agport import Session, TurnError
 
-lead = Session.create("codex")
-reviewer = lead.spawn("claude", prompt="Read the tests and identify one missing case.")
+lead = Session.create("codex", backend="protocol")
+reviewer = lead.spawn("claude", backend="exec", prompt="Read the tests and identify one missing case.")
 print(reviewer.id)  # save this to reconnect later
 
 try:
@@ -268,7 +326,7 @@ for event in reviewer.events(after=0, follow=True):
 | Command | Behavior |
 | --- | --- |
 | `agp ls -a` | Include closed sessions and open native sessions. |
-| `agp show ID` | Print IDs, provider, model override, parent, workspace and latest state. |
+| `agp show ID` | Print IDs, provider, backend, process ID, model override, parent, workspace and latest state. |
 | `agp send ID - --wait` | Read a prompt from stdin and print the final answer. |
 | `agp wait ID --turn 2 --json` | Read a particular turn, even after later turns finish. |
 | `agp logs ID --after 42 --limit 50 --json` | Read journal entries in order. Omitting `--after` returns the tail. |
@@ -291,20 +349,19 @@ exist.
 ```text
 CLI / Python / MCP  ── private FIFO ──▶  local daemon  ──▶  SQLite journal
                                             │
-                                 one process per active turn
-                                  ┌─────────┴───────────┐
-                            codex app-server       claude -p
-                               JSON-RPC            stream-json
+                               managed provider processes
+                                ┌───────────┼───────────┐
+                              exec       protocol      pty
 ```
 
-- **Codex** uses [app-server](https://learn.chatgpt.com/docs/app-server)
+- **Codex protocol** uses [app-server](https://learn.chatgpt.com/docs/app-server)
   over stdio. The adapter starts or resumes a thread, sends the turn and
   journals completed items. It asks for workspace-write with approval policy
   `never`. The process-local [MCP configuration](https://developers.openai.com/codex/config-reference)
   sets `default_tools_approval_mode = "approve"` only on the injected `agp`
   server. This lets Codex delegate without a prompt. Interactive escalation
   requests are declined. User configuration files are left untouched.
-- **Claude Code** uses [programmatic mode](https://code.claude.com/docs/en/headless)
+- **Claude exec and protocol** use [programmatic mode](https://code.claude.com/docs/en/headless)
   with structured output and `--resume`. Agent-port allows the injected
   `mcp__agp__*` tools. Other actions follow Claude's headless permissions.
   Check `agp logs` for tool denials.
@@ -312,6 +369,11 @@ CLI / Python / MCP  ── private FIFO ──▶  local daemon  ──▶  SQLi
   names and outcomes locally. Native transcript storage is still required for
   continuation. If the provider rejects a resume, the turn fails visibly.
   The daemon never automatically replays an interrupted prompt.
+- **Process cleanup** releases a session's worker after an interrupt, failure
+  or close. Daemon shutdown also releases idle workers. The next send resumes
+  by native ID when available. `AGP_MAX_JOBS` also bounds resident workers.
+  When capacity is needed, the least recently used idle worker is released.
+  The session and its history remain available.
 - **Worktrees** use a new `agp/<id>` branch from committed HEAD, excluding
   uncommitted changes. Inspect the path with `agp show`. After saving or merging
   the work, use `git worktree remove <path>` from the repository. Agent-port

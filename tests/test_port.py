@@ -33,7 +33,7 @@ def cli(*args, stdin="", code=0):
     return p.stdout.strip()
 
 
-class Integration(unittest.TestCase):
+class PortTestCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -71,6 +71,8 @@ class Integration(unittest.TestCase):
                 break
             time.sleep(0.02)
 
+
+class Integration(PortTestCase):
     def test_prime_is_offline_and_self_contained(self):
         skill = Path(cli("prime", "--path"))
         self.assertTrue(skill.is_absolute())
@@ -274,6 +276,7 @@ class Integration(unittest.TestCase):
             [tool["name"] for tool in answers[1]["tools"]],
             [
                 "prime",
+                "providers",
                 "new",
                 "list",
                 "show",

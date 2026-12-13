@@ -2,15 +2,48 @@
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 PROVIDERS = ("codex", "claude", "echo")
+BACKENDS = ("exec", "protocol", "pty")
+DEFAULT_BACKENDS = {"codex": "protocol", "claude": "exec", "echo": "exec"}
 MAX_FRAME = 16 * 1024 * 1024
 LONG_POLL = 15
 
 
 class PortError(Exception):
     """An operation rejected by agent-port."""
+
+
+def select_backend(provider, backend=None):
+    if provider not in PROVIDERS:
+        raise PortError(f"Unknown provider. Choose from {', '.join(PROVIDERS)}")
+    if backend is None:
+        return DEFAULT_BACKENDS[provider]
+    if backend not in BACKENDS or (provider == "echo" and backend != "exec"):
+        raise PortError(f"Unsupported backend {backend!r} for {provider}")
+    return backend
+
+
+def capabilities():
+    return {
+        provider: {
+            "default": DEFAULT_BACKENDS[provider],
+            "installed": provider == "echo" or shutil.which(provider) is not None,
+            "backends": {
+                backend: {
+                    "persistent": backend != "exec",
+                    "interactive": backend == "pty",
+                    "structured_events": backend != "pty",
+                    "resume": provider != "echo",
+                    "steer": False,
+                }
+                for backend in (BACKENDS if provider != "echo" else ("exec",))
+            },
+        }
+        for provider in PROVIDERS
+    }
 
 
 class TurnError(PortError):

@@ -5,6 +5,8 @@ description: Coordinate persistent local Codex and Claude Code sessions with age
 
 # Supervise sessions with agent-port
 
+Check `agp providers --json` or MCP `providers`. Choose `--backend exec` for one process per turn, `protocol` for persistent structured sessions or `pty` for interactive work with an operator. Use `agp attach ID -i` during a PTY turn. Ctrl-] detaches.
+
 1. **Find existing work.** Run `agp ls --json`, then `agp show ID --json`. Check the provider, directory, parent and latest turn. Reuse an authorized session for related work. Collect a finished answer before sending more. Leave unrelated and human-operated sessions alone.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Choose `claude` for Claude Code or `echo` for an offline test. Give each worker a scope, checks and a concise deliverable. Set a delegation limit. Save the returned **id and turn**.
 3. **Isolate writers.** Add `--worktree` to each new writer in Git. Each starts at committed HEAD without local edits. Otherwise sessions share files. Launch independent tasks before waiting.

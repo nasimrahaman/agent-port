@@ -5,13 +5,15 @@ import json
 import sys
 import time
 
+from . import __version__
 from .client import Client, Session
-from .common import PROVIDERS, PortError
+from .common import BACKENDS, PROVIDERS, PortError
 from .prime import SKILL_DIR, TOPICS, guide
 
 
 def parser():
     top = argparse.ArgumentParser(prog="agp", description="Persistent local agent sessions")
+    top.add_argument("--version", action="version", version=f"agport {__version__}")
     sub = top.add_subparsers(dest="command", required=True)
 
     def command(name, help, session=False):
@@ -25,6 +27,7 @@ def parser():
     section = prime.add_mutually_exclusive_group()
     section.add_argument("topic", choices=TOPICS, nargs="?", help="reference to read")
     section.add_argument("--path", action="store_true", help="print the bundled skill directory")
+    command("providers", "list managed backends and capabilities")
     new = command("new", "create a session and optionally start a turn")
     new.add_argument("provider", choices=PROVIDERS)
     new.add_argument("-n", "--name")
@@ -54,15 +57,23 @@ def parser():
     )
     inspect.add_argument("--limit", type=int, default=30)
     inspect.add_argument("--after", type=int, help="byte cursor from a previous page")
-    command(
-        "adopt", "manage a released native session using its existing context", True
-    ).add_argument("-n", "--name")
+    adopt = command("adopt", "manage a released native session using its existing context", True)
+    adopt.add_argument("-n", "--name")
+    for p in (new, adopt):
+        p.add_argument("--backend", choices=BACKENDS, help="execution mode for this session")
     command("show", "inspect session metadata", True)
     logs = command("logs", "read a page of events", True)
     logs.add_argument("--limit", type=int, default=100)
     logs.add_argument("--after", type=int, help="start after this sequence, defaults to tail")
-    attach = command("attach", "watch this session live, Ctrl-C to detach", True)
-    attach.add_argument("--after", type=int, default=0)
+    attach = command("attach", "follow session events (Ctrl-C detaches in read-only mode)", True)
+    mode = attach.add_mutually_exclusive_group()
+    mode.add_argument("--after", type=int, default=0)
+    mode.add_argument(
+        "-i",
+        "--interactive",
+        action="store_true",
+        help="join a PTY turn, Ctrl-] detaches and Ctrl-C interrupts",
+    )
     command("interrupt", "stop the current turn", True).add_argument(
         "--tree", action="store_true", help="also interrupt descendants"
     )
@@ -94,11 +105,12 @@ def output(result, as_json):
     elif isinstance(result, list):
         width = max([12, *(len(row["id"]) for row in result)])
         print(
-            f"{'ID':{width}}  {'NAME':16}  {'PROVIDER':8}  {'STATE':11}  {'TURN':4}  {'PARENT':12}  DIRECTORY"
+            f"{'ID':{width}}  {'NAME':16}  {'PROVIDER':8}  {'BACKEND':8}  {'STATE':11}  {'TURN':4}  {'PARENT':12}  DIRECTORY"
         )
         for r in result:
             print(
-                f"{r['id']:{width}}  {r.get('name') or '-':16}  {r['provider']:8}  {r['status']:11}  "
+                f"{r['id']:{width}}  {r.get('name') or '-':16}  {r['provider']:8}  "
+                f"{r.get('backend', '-'):8}  {r['status']:11}  "
                 f"{r.get('turn', '-')!s:>4}  {r.get('parent') or '-':12}  {r['cwd']}"
             )
     elif isinstance(result, dict):
@@ -169,12 +181,28 @@ def execute(a):
         return serve(a.port, a.snapshot, native=a.native)
     client = Client(autostart=op not in ("status", "stop"))
     args = {"session": a.session} if hasattr(a, "session") else {}
+    if op == "providers":
+        rows = client.providers()
+        if a.json:
+            return output(rows, True)
+        for provider, info in rows.items():
+            missing = "" if info["installed"] else "  CLI missing"
+            print(
+                f"{provider:8} {', '.join(info['backends'])}  (default {info['default']}){missing}"
+            )
+        return
+    if op == "attach" and a.interactive:
+        if a.json:
+            raise PortError("Interactive attachment needs a terminal. Omit --json.")
+        from .terminal import attach
+
+        return attach(client, a.session)
     if op == "discover":
         return discovery(client.discover(provider=a.provider, all=a.all), a.json)
     if op == "inspect":
         return inspect_native(client, a)
     if op == "adopt":
-        row = client.adopt(a.session, name=a.name)
+        row = client.adopt(a.session, name=a.name, backend=a.backend)
         return output(row if a.json else row["id"], a.json)
     if op == "ls":
         return output(client.list(all=a.all, native=a.all and not client.parent), a.json)
@@ -200,6 +228,7 @@ def execute(a):
                     model=a.model,
                     prompt=prompt,
                     worktree=a.worktree,
+                    backend=a.backend,
                 )
             else:
                 row = client.call("send", **args, prompt=prompt)

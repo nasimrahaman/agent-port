@@ -9,6 +9,8 @@
 
 ## A turn failed
 
+For a quiet PTY turn, ask the operator to inspect `agp attach ID -i`. The provider may be waiting for approval. Completion uses Codex `notify` or Claude `Stop` hooks. Missing or disabled callbacks can leave a turn waiting even after output appears. Preserve partial work before interrupting. Check `native_id` before assuming the first turn can resume. Use a fresh `protocol` session if reliable callbacks are unavailable.
+
 | Symptom | Action |
 | --- | --- |
 | Missing executable or directory | Verify the session's actual `cwd`, provider installation and daemon startup PATH. Check the provider CLI's own login in that environment. Keep credentials out of prompts and logs. |
