@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import os
 import time
 from contextlib import contextmanager
 
@@ -118,13 +119,22 @@ def replace_if_idle(root, status):
         return False
     pid = status["pid"]
     listener = root / "requests"
-    original = listener.stat()
-    if "daemon_version" in status:
-        if not exchange(root, {"op": "retire", "pid": pid, "client_version": __version__}):
+    # Pin the FIFO's inode until handoff. Writing the retirement ticket itself
+    # can change ctime, and an unlinked pipe's inode number could be reused.
+    original = os.open(listener, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        if "daemon_version" in status:
+            if not exchange(root, {"op": "retire", "pid": pid, "client_version": __version__}):
+                return False
+        elif not retire_legacy(root, pid):
             return False
-    elif not retire_legacy(root, pid):
-        return False
+        wait_for_exit(root, original)
+    finally:
+        os.close(original)
+    return exchange(root, {"op": "status"}, autostart=True)
 
+
+def wait_for_exit(root, original):
     # Acknowledgement precedes worker cleanup and closing the SQLite journal.
     deadline = time.monotonic() + 20
     with (root / "lock").open("a") as lock:
@@ -136,14 +146,13 @@ def replace_if_idle(root, status):
                 # Another installation may have won the startup race while
                 # the old process released its lock. Never stop that winner.
                 try:
-                    if listener.stat().st_ctime_ns != original.st_ctime_ns:
+                    if not os.path.samefile(root / "requests", original):
                         break
                 except FileNotFoundError:
                     pass
                 if time.monotonic() >= deadline:
                     raise PortError("Timed out waiting for the old daemon to exit")
                 time.sleep(0.025)
-    return exchange(root, {"op": "status"}, autostart=True)
 
 
 def upgrade_when_idle(pid):

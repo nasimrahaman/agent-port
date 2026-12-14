@@ -13,8 +13,20 @@ from test_port import PortTestCase, cli
 from agport import Client, PortError, __version__, upgrade
 
 DAEMON = """
+import asyncio
 import sys
 from agport import daemon
+if sys.argv.pop() == "slow":
+    # Keep the original FIFO open briefly after acknowledging retirement.
+    listen = daemon.transport.listen
+    async def slow_listener(root, port):
+        wait = port.stopping.wait
+        async def slow_stop():
+            await wait()
+            await asyncio.sleep(0.15)
+        port.stopping.wait = slow_stop
+        await listen(root, port)
+    daemon.transport.listen = slow_listener
 daemon.__version__ = sys.argv.pop()
 if daemon.__version__ == "legacy":
     dispatch = daemon.Port.dispatch
@@ -44,8 +56,10 @@ class Upgrades(PortTestCase):
         super().setUp()
         self.observe = Client(autostart=False)
 
-    def boot(self, version):
-        proc = subprocess.Popen([sys.executable, "-c", DAEMON, version])
+    def boot(self, version, *, slow=False):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", DAEMON, version, "slow" if slow else "normal"]
+        )
 
         def cleanup():
             if proc.poll() is None:
@@ -103,6 +117,16 @@ class Upgrades(PortTestCase):
         self.assertEqual(len(self.observe.list()), 8)
         for i, row in enumerate(rows):
             self.assertEqual(self.observe.wait(row["id"], timeout=5)["answer"], str(i))
+
+    def test_retirement_write_does_not_make_old_listener_a_replacement(self):
+        proc = self.boot("0.1.0", slow=True)
+        with upgrade.submission(self.home):
+            status = upgrade.exchange(self.home, {"op": "status"})
+            # Put the retire ticket on a different filesystem clock tick.
+            time.sleep(0.03)
+            new = upgrade.replace_if_idle(self.home, status)
+        self.assertNotEqual(new["pid"], proc.pid)
+        self.assertEqual(new["daemon_version"], __version__)
 
     def test_legacy_idle_upgrades_before_dispatch_with_journal_intact(self):
         proc = self.boot("legacy")
