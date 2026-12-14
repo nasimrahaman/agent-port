@@ -8,6 +8,10 @@ from pathlib import Path
 PROVIDERS = ("codex", "claude", "echo")
 BACKENDS = ("exec", "protocol", "pty")
 DEFAULT_BACKENDS = {"codex": "protocol", "claude": "exec", "echo": "exec"}
+EFFORTS = {
+    "codex": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
+    "claude": ("low", "medium", "high", "xhigh", "max"),
+}
 MAX_FRAME = 16 * 1024 * 1024
 LONG_POLL = 15
 REPORT_STATES = ("working", "blocked", "needs-input", "done")
@@ -28,6 +32,15 @@ def select_backend(provider, backend=None):
     return backend
 
 
+def session_options(provider, backend):
+    options = ["max_runtime", "max_children"]
+    if provider in EFFORTS:
+        options.extend(["effort", "instructions", "add_dirs"])
+        if backend != "pty":
+            options.append("output_schema")
+    return options
+
+
 def capabilities():
     return {
         provider: {
@@ -40,6 +53,9 @@ def capabilities():
                     "structured_events": backend != "pty",
                     "resume": provider != "echo",
                     "steer": False,
+                    "session_options": session_options(provider, backend),
+                    "effort_levels": list(EFFORTS.get(provider, ())),
+                    "turn_effort": provider in EFFORTS and backend != "pty",
                 }
                 for backend in (BACKENDS if provider != "echo" else ("exec",))
             },

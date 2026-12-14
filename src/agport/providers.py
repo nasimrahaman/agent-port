@@ -5,9 +5,11 @@ import json
 import os
 import signal
 import sys
+import tempfile
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import __version__
 from .common import MAX_FRAME, PortError, frame, home, select_backend
@@ -20,7 +22,7 @@ class Launch:
     env: dict[str, str]
 
 
-def launch(session):
+def launch(session, *, schema_path=None):
     sid = session["id"]
     backend = select_backend(session["provider"], session.get("backend"))
     env = dict(os.environ, AGP_HOME=str(home()), AGP_PARENT=sid)
@@ -28,10 +30,19 @@ def launch(session):
         "command": sys.executable,
         "args": ["-m", "agport.mcp", "--home", str(home()), "--parent", sid],
     }
-    hint = (
-        "You can delegate to child sessions with the agp MCP tools. "
-        "Wait for their results and check their work. Only delegate when useful."
-    )
+    if session.get("max_children") == 0:
+        hint = "AGP delegation is disabled for this session."
+    else:
+        hint = (
+            "You can delegate to child sessions with the agp MCP tools. "
+            "Wait for their results and check their work. Only delegate when useful."
+        )
+    instructions = session.get("instructions")
+    effort = session.get("turn_effort", session.get("effort"))
+    directories = session.get("add_dirs", [])
+    for folder in directories:
+        if not Path(folder).is_dir() or str(Path(folder).resolve()) != folder:
+            raise PortError(f"Extra directory changed or unavailable: {folder}")
     if session["provider"] == "claude":
         argv = ["claude"]
         if backend == "exec":
@@ -45,7 +56,7 @@ def launch(session):
                 "--mcp-config",
                 json.dumps({"mcpServers": {"agp": server}}),
                 "--append-system-prompt",
-                hint,
+                hint + ("\n\n" + instructions if instructions else ""),
                 "--allowedTools",
                 "mcp__agp__*",
             ]
@@ -54,6 +65,12 @@ def launch(session):
             argv.extend(["--resume", session["native_id"]])
         if session["model"]:
             argv.extend(["--model", session["model"]])
+        if effort:
+            argv.extend(["--effort", effort])
+        if directories:
+            argv.extend(["--add-dir", *directories])
+        if schema := session.get("output_schema"):
+            argv.extend(["--json-schema", json.dumps(schema, ensure_ascii=False)])
     else:
         # Only the injected, descendant-scoped server may run without prompting.
         # With approvalPolicy=never Codex rejects MCP calls that need a prompt.
@@ -68,6 +85,12 @@ def launch(session):
             argv = ["codex", "app-server", "-c", config]
         else:
             argv = ["codex", "-c", config]
+            if instructions:
+                argv.extend(
+                    ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
+                )
+            if effort:
+                argv.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
             if backend == "exec":
                 argv.extend(["-a", "never", "exec", "--json", "--sandbox", "workspace-write"])
             else:
@@ -75,6 +98,10 @@ def launch(session):
                 argv.append("--no-daemon")
             if session["model"]:
                 argv.extend(["--model", session["model"]])
+            for directory in directories:
+                argv.extend(["--add-dir", directory])
+            if schema_path:
+                argv.extend(["--output-schema", str(schema_path)])
             if session["native_id"]:
                 argv.extend(["resume", session["native_id"]])
             if backend == "exec":
@@ -105,6 +132,16 @@ async def terminate(proc):
     raise PortError("Provider did not exit after SIGKILL")
 
 
+async def reap(proc):
+    """Finish process cleanup even when the turn deadline expires during it."""
+    cleanup = asyncio.create_task(terminate(proc))
+    try:
+        await asyncio.shield(cleanup)
+    except asyncio.CancelledError:
+        await cleanup
+        raise
+
+
 async def collect_stderr(stream, tail):
     while chunk := await stream.read(4096):
         tail.extend(chunk)
@@ -132,7 +169,7 @@ async def send_text(proc, prompt):
     proc.stdin.close()
 
 
-async def claude(proc, prompt, emit, streaming):
+async def claude(proc, prompt, emit, streaming, structured=False):
     if streaming:
         await write(
             proc,
@@ -161,6 +198,10 @@ async def claude(proc, prompt, emit, streaming):
                 raise PortError(event.get("result") or str(event.get("errors") or event["subtype"]))
             for denial in event.get("permission_denials", []):
                 emit("denied", denial.get("tool_name", "unknown"))
+            if structured and "structured_output" in event:
+                answer = json.dumps(event["structured_output"], ensure_ascii=False, allow_nan=False)
+                emit("message", answer)
+                return answer
             return event.get("result", "")
 
 
@@ -198,6 +239,8 @@ class Codex:
         self.thread = None
         self.serial = 0
         self.early = deque()
+        self.default_effort = None
+        self.overridden = False
 
     async def read(self):
         while True:
@@ -232,7 +275,7 @@ class Codex:
                 raise PortError(msg["error"]["message"])
             return msg["result"]
 
-    async def start(self, session):
+    async def initialize(self):
         await self.request(
             "initialize",
             {
@@ -240,6 +283,15 @@ class Codex:
             },
         )
         await write(self.proc, {"method": "initialized"})
+
+    async def config(self, session):
+        # Overrides replace the existing field. Keep the effective settings,
+        # including project layers, when appending instructions or directories.
+        result = await self.request("config/read", {"cwd": session["cwd"]})
+        return result["config"]
+
+    async def start(self, session):
+        await self.initialize()
         params = {
             "cwd": session["cwd"],
             "sandbox": "workspace-write",
@@ -247,6 +299,19 @@ class Codex:
         }
         if session["model"]:
             params["model"] = session["model"]
+        if session.get("instructions") or session.get("add_dirs"):
+            existing = await self.config(session)
+        if instructions := session.get("instructions"):
+            params["developerInstructions"] = append_instructions(existing, instructions)
+        config = {}
+        if session.get("effort"):
+            config["model_reasoning_effort"] = session["effort"]
+        if directories := session.get("add_dirs"):
+            sandbox = existing.get("sandbox_workspace_write") or {}
+            roots = (sandbox.get("writable_roots") or []) + directories
+            config["sandbox_workspace_write"] = {"writable_roots": list(dict.fromkeys(roots))}
+        if config:
+            params["config"] = config
         if session["native_id"]:
             params["threadId"] = session["native_id"]
             reply = await self.request("thread/resume", params)
@@ -254,6 +319,12 @@ class Codex:
             reply = await self.request("thread/start", params)
         thread = reply["thread"]["id"]
         self.emit("native", thread)
+        self.model = session["model"] or reply.get("model")
+        self.default_effort = session.get("effort") or reply.get("reasoningEffort")
+        if session.get("add_dirs"):
+            roots = reply.get("sandbox", {}).get("writableRoots", [])
+            if not set(session["add_dirs"]).issubset(roots):
+                raise PortError("Codex did not grant the requested additional workspace roots")
         return thread
 
     async def run(self, session, prompt, emit):
@@ -261,13 +332,28 @@ class Codex:
         if self.thread is None:
             self.thread = await asyncio.wait_for(self.start(session), 60)
         thread = self.thread
-        result = await self.request(
-            "turn/start",
-            {
-                "threadId": thread,
-                "input": [{"type": "text", "text": prompt, "text_elements": []}],
-            },
-        )
+        params = {
+            "threadId": thread,
+            "input": [{"type": "text", "text": prompt, "text_elements": []}],
+        }
+        if schema := session.get("output_schema"):
+            params["outputSchema"] = schema
+        # Codex remembers effort overrides. Restore the original on the next
+        # ordinary turn. An implicit default requires a fresh worker (see reusable).
+        if override := session.get("turn_effort"):
+            if not self.overridden and not session.get("effort"):
+                # Resume otherwise inherits the last override even across daemon
+                # restarts. Explicitly selecting the original model on resume
+                # also restores an unset effort for models with automatic effort.
+                if not self.model:
+                    raise PortError("Codex did not report the model needed to restore effort")
+                defaults = {"model": self.model, "effort": self.default_effort}
+                emit("effort_default", json.dumps(defaults))
+            params["effort"] = override
+        elif self.overridden:
+            params["effort"] = self.default_effort
+        self.overridden = bool(override)
+        result = await self.request("turn/start", params)
         turn_id = result["turn"]["id"]
         try:
             return await self.follow(thread, turn_id)
@@ -315,6 +401,32 @@ class Codex:
                 return answer
 
 
+def append_instructions(config, text):
+    previous = config.get("developer_instructions")
+    return (previous + "\n\n" if previous else "") + text
+
+
+async def codex_instructions(session):
+    """CLI and PTY launches also need the effective Codex configuration."""
+    proc = await asyncio.create_subprocess_exec(
+        "codex",
+        "app-server",
+        cwd=session["cwd"],
+        start_new_session=True,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        limit=MAX_FRAME,
+    )
+    try:
+        client = Codex(proc)
+        client.emit = lambda *_: None
+        await client.initialize()
+        return append_instructions(await client.config(session), session["instructions"])
+    finally:
+        await reap(proc)
+
+
 class Worker:
     """A session's live process. The journal owns the durable resume ID."""
 
@@ -324,6 +436,21 @@ class Worker:
         self.tail = bytearray()
         self.codex = None
         self.terminal = None
+        self.effort = None
+        self.schema_dir = None
+
+    def reusable(self, session):
+        if self.pid is None:
+            return False
+        # When Codex has no explicit default, resume to let the provider choose
+        # again. Guessing a level from model/list can change the model's behavior.
+        if self.codex and self.codex.overridden and self.codex.default_effort is None:
+            return "turn_effort" in session
+        # Claude takes effort at launch. Resume the same conversation in a
+        # fresh process when a turn override changes, or returns to the default.
+        return session["provider"] != "claude" or self.effort == session.get(
+            "turn_effort", session.get("effort")
+        )
 
     @property
     def pid(self):
@@ -332,7 +459,17 @@ class Worker:
         return None
 
     async def start(self, session, prompt):
-        spec = launch(session)
+        self.effort = session.get("turn_effort", session.get("effort"))
+        schema_path = None
+        if session["provider"] == "codex" and session["backend"] != "protocol":
+            if session.get("instructions"):
+                merged = await asyncio.wait_for(codex_instructions(session), 15)
+                session = {**session, "instructions": merged}
+            if schema := session.get("output_schema"):
+                self.schema_dir = tempfile.TemporaryDirectory(dir=home(), prefix="schema-")
+                schema_path = Path(self.schema_dir.name) / "schema.json"
+                schema_path.write_text(json.dumps(schema), encoding="utf-8")
+        spec = launch(session, schema_path=schema_path)
         if session["backend"] == "pty":
             from .terminal import Terminal
 
@@ -364,7 +501,13 @@ class Worker:
             if self.codex:
                 return await self.codex.run(session, prompt, emit)
             if session["provider"] == "claude":
-                return await claude(self.proc, prompt, emit, session["backend"] == "protocol")
+                return await claude(
+                    self.proc,
+                    prompt,
+                    emit,
+                    session["backend"] == "protocol",
+                    structured=bool(session.get("output_schema")),
+                )
             return await codex_exec(self.proc, prompt, emit)
         except (PortError, BrokenPipeError, ConnectionResetError) as e:
             if self.tail and self.proc.stdout and self.proc.stdout.at_eof():
@@ -373,16 +516,14 @@ class Worker:
 
     async def close(self):
         # Even cancellation during normal cleanup must reap the process group.
+        if self.schema_dir:
+            self.schema_dir.cleanup()
         if self.terminal:
             self.terminal.close()
         if not self.proc:
             return
-        cleanup = asyncio.create_task(terminate(self.proc))
         try:
-            await asyncio.shield(cleanup)
-        except asyncio.CancelledError:
-            await cleanup
-            raise
+            await reap(self.proc)
         finally:
             if self.stderr:
                 self.stderr.cancel()

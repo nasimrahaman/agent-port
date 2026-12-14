@@ -16,7 +16,7 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | `logs`, MCP `events` | Array of events, oldest first within the page. |
 | `attach`, `inspect --follow` | One JSON event per line. |
 | `diff` | String with short Git status and tracked diff against HEAD. Truncated after 250,000 characters. |
-| `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume` and `steer`. Installation checks the daemon's PATH. |
+| `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume`, `steer`, `session_options` and `effort_levels` arrays, and a `turn_effort` boolean. Levels describe the adapter. Model support varies. |
 | `providers --check` | Adds `version` (string or null), `authenticated` (true, false for signed out, null for unknown or inapplicable), `ready` (boolean) and `reason` (null when ready, else `missing_cli`, `signed_out`, `auth_unknown`, `version_unknown` or `timeout`). Exit 0 means the report succeeded. Readiness checks version and sign-in only. Echo is always ready. |
 | `status`, `start` | Object with `client_version`, `daemon_version` (`legacy` through 0.3.1), boolean `upgrade_pending`, daemon `pid`, active turn count `running`, resident process count `processes` if available, `home`, `max_depth`, `max_children`, `max_jobs`. |
 | `prime` | Object with `topic` (null for the guide), `topics` and Markdown `text`. With `--path` only `path` is returned. |
@@ -42,13 +42,15 @@ The stable `id` survives closing. A name can be reused. `turn` starts at 0 befor
 }
 ```
 
+`show` includes configured `effort`, `instructions`, `output_schema`, `max_runtime`, `max_children` and `add_dirs` at the top level. These settings are omitted from `ls`. A turn's `effort` is the requested override or session default, null for provider choice. For completed schema turns, `output` contains the validated object and `answer` its JSON text. Python `Session.wait` returns the text and `Client.wait` returns the record.
+
 Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wait can also return `running`, with null answer, error and finish time. Repeat on the same pair. The managed journal's `completed` event may have empty text. Use `wait` to retrieve the answer.
 
 ```json
 [{"seq": 42, "session": "abc123def456", "turn": 1, "at": 1750000000.25, "kind": "message", "text": "hello"}]
 ```
 
-Event kinds include `created`, `adopted`, `prompt`, `native`, `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
+Event kinds include `created`, `adopted`, `prompt`, `native`, `effort_default` (Codex resume settings), `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
 
 ## Overview and progress
 

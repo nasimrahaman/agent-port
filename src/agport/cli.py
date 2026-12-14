@@ -5,10 +5,12 @@ import json
 import math
 import sys
 import time
+from pathlib import Path
 
 from . import __version__
 from .client import Client, NativeWaitTimeout, Session
 from .common import BACKENDS, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
+from .options import SCHEMA_BYTES
 from .prime import SKILL_DIR, TOPICS, guide
 from .skill import SKILL_PROVIDERS, manage
 
@@ -47,6 +49,25 @@ def parser():
     new.add_argument("-n", "--name")
     new.add_argument("-C", "--cwd")
     new.add_argument("-m", "--model")
+    new.add_argument("--effort", help="default reasoning effort, subject to model support")
+    new.add_argument("--instructions", help="persistent instructions to append for this session")
+    new.add_argument("--output-schema", metavar="FILE", help="JSON Schema file for every answer")
+    new.add_argument(
+        "--max-runtime",
+        type=float,
+        metavar="SECONDS",
+        help="interrupt each turn after this many seconds",
+    )
+    new.add_argument(
+        "--max-children", type=int, help="cap open direct AGP children (0 disables delegation)"
+    )
+    new.add_argument(
+        "--add-dir",
+        dest="add_dirs",
+        metavar="DIR",
+        action="append",
+        help="grant an extra workspace directory (repeatable)",
+    )
     new.add_argument("--worktree", action="store_true", help="create a Git worktree from HEAD")
     new.add_argument("-p", "--prompt", help="initial prompt, or - for stdin")
     send = command("send", "send to a managed, saved or live session")
@@ -54,6 +75,7 @@ def parser():
         "session", help="managed ID or name, claude:ID or codex:ID (saved sessions are adopted)"
     )
     send.add_argument("prompt", help="message, or - for stdin")
+    send.add_argument("--effort", help="override effort for this managed exec or protocol turn")
     send.add_argument(
         "--tmux",
         action="store_true",
@@ -311,6 +333,17 @@ def inspect_native(client, a):
             time.sleep(0.75)
 
 
+def read_schema(path):
+    with Path(path).expanduser().open("rb") as stream:
+        data = stream.read(SCHEMA_BYTES + 1)
+    if len(data) > SCHEMA_BYTES:
+        raise PortError("Output schema exceeds 64 KiB")
+    schema = json.loads(data)
+    if not isinstance(schema, dict):
+        raise PortError("Expected a JSON schema object")
+    return schema
+
+
 def execute(a):
     op = a.command
     if op == "skill":
@@ -391,6 +424,14 @@ def execute(a):
                     name=a.name,
                     cwd=a.cwd,
                     model=a.model,
+                    effort=a.effort,
+                    instructions=a.instructions,
+                    output_schema=read_schema(a.output_schema)
+                    if a.output_schema is not None
+                    else None,
+                    max_runtime=a.max_runtime,
+                    max_children=a.max_children,
+                    add_dirs=a.add_dirs,
                     prompt=prompt,
                     worktree=a.worktree,
                     backend=a.backend,
@@ -399,6 +440,7 @@ def execute(a):
                 row = client.send(
                     a.session,
                     prompt,
+                    effort=a.effort,
                     tmux=a.tmux,
                     wait=a.wait,
                     timeout=a.timeout,

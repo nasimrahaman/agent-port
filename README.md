@@ -105,12 +105,67 @@ For interactive workflows, choose `pty` and use the same `send`, `wait`,
 backend and current provider PID when resident. Treat the session ID as the
 stable handle.
 
+### Set a worker's defaults and limits
+
+```sh
+agp new codex -n reviewer --effort high --max-runtime 600 --max-children 0 \
+  --instructions 'Review only. Cite file paths and line numbers.' \
+  -p 'Check the last commit for compatibility regressions.'
+agp wait reviewer --turn 1
+agp send reviewer 'Summarize the biggest risk.' --effort low --wait
+agp show reviewer --json
+```
+
+Set these options on `new`. AGP stores them with the managed session and
+reapplies them on resume. The next ordinary turn in this example uses `high`.
+
+| Option | Effect |
+| --- | --- |
+| `--effort LEVEL` | Choose default reasoning effort. Override one managed `exec` or `protocol` turn with `send --effort`. The available levels depend on the model. |
+| `--instructions TEXT` | Append standing guidance to Codex developer instructions or Claude's system prompt. The user's prompt stays separate. |
+| `--output-schema FILE` | Require each `exec` or `protocol` answer to match a JSON object schema. AGP reads the file once and stores its contents. |
+| `--max-runtime SECONDS` | Interrupt each turn at its wall-clock limit, including provider startup. A waiter's `--timeout` only stops waiting. |
+| `--max-children N` | Cap open direct AGP children. Use 0 to disable AGP delegation. Close finished children to free slots. |
+| `--add-dir DIR` | Request another workspace directory from the provider. Repeat for more directories. Relative paths resolve from the caller's directory. |
+
+Codex and Claude support all six options on `exec` and `protocol`. PTY
+accepts effort at launch and has no schema support. Echo supports only
+the two limits. Children inherit both limits and may tighten them. Each
+child must explicitly request any extra directories from its parent's
+grants. A time limit applies independently to each turn. Interrupting a
+parent leaves running children alone. Provider permissions still apply.
+Claude PTY can pause for a trust decision on a new `--add-dir` path.
+Use `agp attach ID -i` to inspect and answer the prompt.
+
+For machine-readable results, save an object schema like the following
+in `review.json` and pass `--output-schema review.json` to `new`.
+
+```json
+{"type":"object","properties":{"risk":{"type":"string"}},"required":["risk"],"additionalProperties":false}
+```
+
+`agp wait ID --json` returns the validated object in `output` alongside
+the original `answer` string. Invalid output fails the turn. Use a schema
+up to 64 KiB with only local references. Providers may support a subset
+of JSON Schema. Keep secrets out of settings, which appear in the journal
+and may appear in process arguments.
+
+Claude protocol resumes the same conversation in a fresh process when
+effort changes. Codex protocol can also resume to restore automatic
+effort after a one-turn override. With custom instructions, Codex `exec` and `pty` use a
+short-lived local app server to read existing developer instructions
+before launching the provider.
+
 ### Check provider readiness
 
 `agp providers` lists installed CLIs, default backends and capabilities without
 launching either CLI. Add `--check` to see CLI versions, sign-in state and local
 readiness. Use `agp providers --check --json`, Python `Client().providers(check=True)`
 or MCP `providers(check=true)` before choosing a worker.
+
+Each entry in `backends` lists `session_options`, `effort_levels` and
+`turn_effort`. These describe AGP's adapter support. The selected CLI
+version and model determine which levels actually work.
 
 The daemon runs each installed CLI's `--version` and either `codex login status`
 or `claude auth status --json` in its own environment. The checks run in parallel
@@ -547,12 +602,12 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | --- | --- |
 | `prime` | Read the agent guide as Markdown. Pass a `topic` for one reference. |
 | `providers` | Inspect backends, defaults and CLI installation. Set `check=true` to check version and login. |
-| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`. Standalone clients can pass an absolute `cwd`. |
+| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `output_schema` (object), `max_runtime`, `max_children` and `add_dirs` (array). Standalone clients can pass an absolute `cwd`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
 | `overview` | Get a bounded page of session summaries. Set `attention` to focus on potential problems. |
 | `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |
 | `search` | Find a literal `query` in visible prompts and replies. Filter by `provider`, `cwd`, `since`, `open` and `limit`. |
-| `send` | Submit a `prompt` to a `session`. Save the returned `turn`. |
+| `send` | Submit a `prompt` to a `session` with optional one-turn `effort`. Save the returned `turn`. |
 | `wait` | Pass `session` and managed `turn`. With `--native`, use a native ID and optional `turn_id`, `next` or `after`. On `running`, repeat with the returned cursor and turn ID if present. |
 | `events` | Read a page from `session`. Pass the last `seq` as `after` to continue. |
 | `diff` | Read Git status and tracked changes against HEAD, up to 250,000 characters. |
@@ -567,9 +622,13 @@ also accept `AGP_PARENT` for tools invoked by a supervised process.
 ```python
 from agport import Session, TurnError
 
-lead = Session.create("codex", backend="protocol")
+lead = Session.create("codex", backend="protocol", effort="high", max_runtime=600)
 reviewer = lead.spawn(
-    "claude", backend="exec", prompt="Read the tests and identify one missing case."
+    "claude",
+    backend="exec",
+    max_children=0,
+    instructions="Review only.",
+    prompt="Read the tests and identify one missing case.",
 )
 print(reviewer.id)  # save this to reconnect later
 
@@ -580,7 +639,7 @@ except TimeoutError:
 except TurnError as exc:
     print(exc.turn["status"], exc)
 else:
-    number = lead.send(f"Verify the reviewer's finding.\n\n{review}")
+    number = lead.send(f"Verify the reviewer's finding.\n\n{review}", effort="medium")
     print(lead.wait(turn=number, timeout=300))
 ```
 

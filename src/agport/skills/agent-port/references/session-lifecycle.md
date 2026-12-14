@@ -18,6 +18,10 @@ The daemon launches the provider on the first prompt. `exec` releases it after e
 
 Use `protocol` for structured multi-turn work. Choose `pty` when a human needs the real provider terminal. The operator can run `agp attach ID -i` during an active turn. Ctrl-] detaches, Ctrl-C interrupts. Use normal `agp send` for follow-ups. The initial PTY prompt may appear in process listings. Keep PTY input under 128 KiB and avoid terminal control codes.
 
+Choose settings on `new` and inspect them with `agp show ID --json`. AGP reapplies them on provider restart. Instructions extend the native system or developer instructions, separate from user messages. Changing Claude protocol effort resumes the same conversation in a fresh process. PTY effort stays fixed at launch. For other defaults, start a new session.
+
+Children inherit `max_children` and `max_runtime` and can lower either. The daemon's limits always apply. Request extra directories explicitly from the parent's `add_dirs` list. Each turn has its own runtime limit. To interrupt a whole subtree use `agp interrupt ID --tree`.
+
 ## Native conversations
 
 Use these operations only in the operator's scope. Injected tools can manage descendants only. Standalone `agp mcp --native` adds `discover`, `inspect`, `adopt`, `native_send` and `native_interrupt`.

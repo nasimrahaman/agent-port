@@ -36,6 +36,29 @@ TOOLS = {
             "prompt": TEXT,
             "name": TEXT,
             "model": TEXT,
+            "effort": {**TEXT, "description": "Default effort. See providers for backend support."},
+            "instructions": {
+                **TEXT,
+                "description": "Persistent instructions appended for this session",
+            },
+            "output_schema": {
+                "type": "object",
+                "description": "JSON Schema for each answer (object, exec or protocol)",
+            },
+            "max_runtime": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Interrupt each turn after this many seconds",
+            },
+            "max_children": {
+                **NUMBER,
+                "description": "Maximum open direct AGP children. Zero disables delegation.",
+            },
+            "add_dirs": {
+                "type": "array",
+                "items": TEXT,
+                "description": "Extra workspace directories. Children can only reuse parent grants.",
+            },
             "worktree": {**BOOL, "description": "Use a separate Git checkout of committed HEAD"},
         },
     ),
@@ -92,7 +115,14 @@ TOOLS = {
     "send": (
         "Start a new turn in an idle session. Use wait to collect the answer.",
         ["session", "prompt"],
-        {"session": SESSION, "prompt": TEXT},
+        {
+            "session": SESSION,
+            "prompt": TEXT,
+            "effort": {
+                **TEXT,
+                "description": "Override for this managed exec or protocol turn only",
+            },
+        },
     ),
     "wait": (
         "Read the answer or running status. Poll again if running. Pin turn for stable results.",
@@ -209,10 +239,17 @@ def invoke(client, name, args, *, native=False):
     )
     if not schema or not isinstance(args, dict) or set(schema["required"]) - args.keys():
         raise PortError("Unknown tool or missing arguments")
-    types = {"string": str, "integer": int, "boolean": bool}
+    types = {
+        "string": (str,),
+        "integer": (int,),
+        "boolean": (bool,),
+        "number": (int, float),
+        "object": (dict,),
+        "array": (list,),
+    }
     for key, value in args.items():
         prop = schema["properties"].get(key)
-        if not prop or type(value) is not types[prop["type"]]:
+        if not prop or type(value) not in types[prop["type"]]:
             raise PortError(f"Invalid argument: {key}")
     if name == "prime":
         return guide(mcp=True, **args)

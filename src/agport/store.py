@@ -1,5 +1,6 @@
 """One SQLite writer. Each state change and its event commit together."""
 
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -15,10 +16,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     native_id TEXT, created REAL NOT NULL, closed REAL, backend TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS live_names ON sessions(name) WHERE closed IS NULL;
+CREATE TABLE IF NOT EXISTS session_options (
+    session TEXT PRIMARY KEY REFERENCES sessions(id), settings TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS turns (
     session TEXT REFERENCES sessions(id), turn INTEGER, prompt TEXT NOT NULL,
     status TEXT NOT NULL, answer TEXT, error TEXT, started REAL NOT NULL, finished REAL,
-    PRIMARY KEY (session, turn)
+    effort TEXT, PRIMARY KEY (session, turn)
 );
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY, session TEXT REFERENCES sessions(id), turn INTEGER,
@@ -51,6 +55,8 @@ class Store:
                     self.db.execute(
                         "UPDATE sessions SET backend=? WHERE provider=?", (backend, provider)
                     )
+        if "effort" not in {r["name"] for r in self.db.execute("PRAGMA table_info(turns)")}:
+            self.db.execute("ALTER TABLE turns ADD COLUMN effort TEXT")
         for row in self.db.execute(
             "SELECT session,turn FROM turns WHERE status='running'"
         ).fetchall():
@@ -62,7 +68,11 @@ class Store:
         ).fetchone()
         if not row:
             raise PortError(f"No session {ref!r}")
-        return dict(row)
+        # Keep potentially large instructions and schemas out of list and overview.
+        options = self.db.execute(
+            "SELECT settings FROM session_options WHERE session=?", (row["id"],)
+        ).fetchone()
+        return {**row, **json.loads(options[0])} if options else dict(row)
 
     def sessions(self, include_closed=False):
         sql = "SELECT * FROM overview"
@@ -77,7 +87,18 @@ class Store:
         )
 
     def create(
-        self, sid, name, parent, provider, model, cwd, branch, *, native_id=None, backend=None
+        self,
+        sid,
+        name,
+        parent,
+        provider,
+        model,
+        cwd,
+        branch,
+        *,
+        native_id=None,
+        backend=None,
+        options=None,
     ):
         backend = select_backend(provider, backend)
         with self.db:
@@ -97,6 +118,10 @@ class Store:
                     backend,
                 ),
             )
+            if options:
+                self.db.execute(
+                    "INSERT INTO session_options VALUES(?,?)", (sid, json.dumps(options))
+                )
             self.log(sid, 0, "created", provider)
             if native_id:
                 self.log(sid, 0, "adopted", native_id)
@@ -110,16 +135,24 @@ class Store:
             is not None
         )
 
+    def effort_default(self, sid):
+        row = self.db.execute(
+            "SELECT text FROM events WHERE session=? AND kind='effort_default' "
+            "ORDER BY seq DESC LIMIT 1",
+            (sid,),
+        ).fetchone()
+        return json.loads(row[0]) if row else {}
+
     def close(self, sid):
         with self.db:
             self.db.execute("UPDATE sessions SET closed=? WHERE id=?", (time.time(), sid))
             self.log(sid, 0, "closed", "")
 
-    def start(self, sid, number, prompt):
+    def start(self, sid, number, prompt, *, effort=None):
         with self.db:
             self.db.execute(
-                "INSERT INTO turns(session,turn,prompt,status,started) VALUES(?,?,?,'running',?)",
-                (sid, number, prompt, time.time()),
+                "INSERT INTO turns(session,turn,prompt,status,started,effort) VALUES(?,?,?,'running',?,?)",
+                (sid, number, prompt, time.time(), effort),
             )
             self.log(sid, number, "prompt", prompt)
 

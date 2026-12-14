@@ -58,9 +58,30 @@ class Client:
         prompt=None,
         worktree=False,
         backend=None,
+        effort=None,
+        instructions=None,
+        output_schema=None,
+        max_runtime=None,
+        max_children=None,
+        add_dirs=None,
     ):
         if cwd is not None or not self.parent:
             cwd = str(Path(cwd or ".").expanduser().resolve())
+        if add_dirs is not None:
+            if not isinstance(add_dirs, (list, tuple)) or not all(
+                isinstance(d, (str, os.PathLike)) for d in add_dirs
+            ):
+                raise PortError("add_dirs must be a list of directory paths")
+            add_dirs = [str(Path(d).expanduser().resolve()) for d in add_dirs]
+        options = {
+            "effort": effort,
+            "instructions": instructions,
+            "output_schema": output_schema,
+            "max_runtime": max_runtime,
+            "max_children": max_children,
+            "add_dirs": add_dirs,
+        }
+        options = {k: v for k, v in options.items() if v is not None}
         return self.call(
             "new",
             provider=provider,
@@ -70,6 +91,7 @@ class Client:
             prompt=prompt,
             worktree=worktree,
             backend=backend,
+            **({"options": options} if options else {}),
         )
 
     def list(self, *, all=False, native=False):
@@ -131,12 +153,16 @@ class Client:
     def adopt(self, ref, *, name=None, backend=None):
         return self.call("adopt", session=ref, name=name, backend=backend)
 
-    def send(self, session, prompt, *, allow_live=True, tmux=False, wait=False, timeout=None):
+    def send(
+        self, session, prompt, *, effort=None, allow_live=True, tmux=False, wait=False, timeout=None
+    ):
         """Dispatch once. With wait=True collect the resulting managed or external turn."""
         if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
             raise ValueError("timeout must be finite and nonnegative")
         if timeout is not None and not wait:
             allow_live = False
+        if effort is not None and (tmux or ":" in session):
+            raise PortError("Per-turn effort requires a managed session ID or name")
         if tmux:
             if not allow_live or not session.startswith("claude:"):
                 raise PortError("--tmux requires a live claude:ID. Use --wait with --timeout.")
@@ -145,6 +171,10 @@ class Client:
             row = self.call(
                 "send_ref", session=session, prompt=prompt, allow_live=allow_live, watch=wait
             )
+        elif effort is not None:
+            # An old daemon must reject this request before it can dispatch a
+            # prompt with the wrong effort. The original send ignores extra keys.
+            row = self.call("send_with_effort", session=session, prompt=prompt, effort=effort)
         else:
             row = self.call("send", session=session, prompt=prompt)
         if not wait:
@@ -246,8 +276,8 @@ class Session:
     def info(self):
         return self.client.call("show", session=self.id)
 
-    def send(self, prompt):
-        row = self.client.send(self.id, prompt)
+    def send(self, prompt, *, effort=None):
+        row = self.client.send(self.id, prompt, effort=effort)
         self._turn = row["turn"]
         return self._turn
 

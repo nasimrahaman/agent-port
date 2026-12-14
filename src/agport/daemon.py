@@ -14,6 +14,7 @@ from pathlib import Path
 from . import __version__, claude_live, native, native_wait, providers, transport, upgrade
 from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
+from .options import check_effort, validate_answer, validate_options
 from .overview import overview, report
 from .readiness import check_providers
 from .search import search
@@ -135,10 +136,17 @@ class Port:
         if session["provider"] == "echo":
             emit("message", prompt)
             return prompt
-        if sid in self.workers and self.workers[sid].pid is None:
+        if sid in self.workers and not self.workers[sid].reusable(session):
             await self.release(sid)
         worker = self.workers.pop(sid, None)
         if worker is None:
+            if (
+                session["provider"] == "codex"
+                and session["backend"] == "protocol"
+                and session["native_id"]
+                and not session.get("effort")
+            ):
+                session = {**session, **self.store.effort_default(sid)}
             # Keep resident processes bounded. Active workers never get evicted.
             if len(self.workers) >= self.jobs:
                 idle = next(key for key in self.workers if key not in self.tasks)
@@ -150,6 +158,8 @@ class Port:
             answer = await worker.run(session, prompt, emit)
             if not isinstance(answer, str) or len(answer) > 500000:
                 raise PortError("Invalid or oversized provider answer")
+            if schema := session.get("output_schema"):
+                await asyncio.to_thread(validate_answer, schema, answer)
             keep = session["backend"] != "exec" and worker.pid is not None
             return answer
         finally:
@@ -158,22 +168,42 @@ class Port:
 
     async def drive(self, session, number, prompt):
         sid = session["id"]
+        runtime = session.get("max_runtime")
+        expired = False
+        task = asyncio.current_task()
+
+        def expire():
+            nonlocal expired
+            expired = True
+            task.cancel()
+
+        timer = asyncio.get_running_loop().call_later(runtime, expire) if runtime else None
         try:
             answer = await self.run_turn(session, number, prompt)
+            if expired:
+                raise asyncio.CancelledError
             self.store.finish(sid, number, "completed", answer=answer)
         except asyncio.CancelledError:
-            self.store.finish(sid, number, "interrupted", error="Turn interrupted")
+            error = f"Maximum runtime exceeded ({runtime}s)" if expired else "Turn interrupted"
+            self.store.finish(sid, number, "interrupted", error=error)
         except Exception as e:  # noqa: BLE001 - malformed provider replies fail only this turn
             self.store.finish(sid, number, "failed", error=(str(e) or type(e).__name__)[:4096])
         finally:
+            if timer:
+                timer.cancel()
             self.notify()
 
     def check_capacity(self):
         if len(self.tasks) + self.reserved >= self.jobs:
             raise PortError("Concurrent turn limit reached")
 
-    def send(self, session, prompt, *, source=None):
+    def send(self, session, prompt, *, source=None, effort=None):
         check_prompt(prompt, session["backend"])
+        if effort is not None:
+            if session["backend"] == "pty" or session["provider"] == "echo":
+                raise PortError("Per-turn effort requires an exec or protocol coding session")
+            check_effort(session["provider"], effort)
+            session = {**session, "turn_effort": effort}
         sid, number = session["id"], session["turn"] + 1
         if session["closed"]:
             raise PortError("Session closed")
@@ -190,7 +220,7 @@ class Port:
             item = source or native.resolve(session["provider"] + ":" + session["native_id"])
             if item.status != "saved" or item.cwd != session["cwd"]:
                 raise PortError("Native session is open, unverifiable or has changed workspace")
-        self.store.start(sid, number, prompt)
+        self.store.start(sid, number, prompt, effort=effort or session.get("effort"))
         task = asyncio.create_task(self.drive(session, number, prompt))
         self.tasks[sid] = task
 
@@ -234,6 +264,7 @@ class Port:
         model=None,
         worktree=False,
         backend=None,
+        options=None,
     ):
         backend = select_backend(provider, backend)
         if model is not None and (
@@ -243,6 +274,9 @@ class Port:
         if prompt is not None:
             check_prompt(prompt, backend)
         parent = self.ancestor(scope)
+        if options is not None and not isinstance(options, dict):
+            raise PortError("Expected a session options object")
+        options = await validate_options(provider, backend, parent, self.children, options or {})
         if parent:
             if cwd is not None:
                 raise PortError("Child sessions inherit the parent workspace")
@@ -257,7 +291,9 @@ class Port:
         if not cwd or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
             raise PortError("Specify an existing absolute working directory")
         rows = self.store.sessions()
-        if parent and sum(r["parent"] == scope for r in rows) >= self.children:
+        if parent and sum(r["parent"] == scope for r in rows) >= min(
+            self.children, parent.get("max_children", self.children)
+        ):
             raise PortError("Child session limit reached")
         self.check_name(name, rows)
         if prompt:
@@ -276,7 +312,9 @@ class Port:
             finally:
                 self.reserved -= int(prompt is not None)
             cwd = path
-        session = self.store.create(sid, name, scope, provider, model, cwd, branch, backend=backend)
+        session = self.store.create(
+            sid, name, scope, provider, model, cwd, branch, backend=backend, options=options
+        )
         if prompt:
             return self.send(session, prompt)
         return session
@@ -490,8 +528,8 @@ class Port:
             if not worker or not worker.terminal or row["status"] != "running":
                 raise PortError("Interactive attachment requires a running PTY turn")
             return worker.terminal.exchange(row["turn"], args)
-        if op == "send":
-            return self.send(row, args["prompt"])
+        if op in ("send", "send_with_effort"):
+            return self.send(row, args["prompt"], effort=args.get("effort"))
         if op == "diff":
             return await diff(row["cwd"])
         if op == "wait":
@@ -499,6 +537,8 @@ class Port:
 
             def query():
                 turn = self.store.turn(sid, number)
+                if row.get("output_schema") and turn["status"] == "completed":
+                    turn["output"] = json.loads(turn["answer"])
                 return turn, turn["status"] != "running"
 
             return await self.poll(query, args.get("timeout", 0))

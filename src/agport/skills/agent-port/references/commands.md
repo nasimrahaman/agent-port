@@ -48,6 +48,30 @@ MCP examples use named arguments. Send a JSON object such as `{"session":"abc123
 - `agp attach ID --after SEQ --json` follows events across turns. Ctrl-C detaches. Prefer bounded reads in automation.
 - For operators, `agp ls` and Python `Client().list(native=True)` also include open native sessions. Add `-a` or `--all` to either CLI listing to include closed managed sessions. MCP `list(all=true)` includes open and closed managed sessions. Managed agents can only list descendants.
 
+## Session settings
+
+Check `providers` for the backend's `session_options`, `effort_levels` and `turn_effort`. The chosen model may support fewer levels. This reviewer has a ten-minute limit per turn and cannot create AGP children.
+
+```sh
+agp new codex -n reviewer --effort high --instructions 'Review only. Cite paths.' \
+  --max-runtime 600 --max-children 0 --json
+agp send reviewer 'List the changed files.' --effort low --wait --json
+agp send reviewer 'Assess the risk of each change.' --json
+```
+
+The second send uses high effort. Python `Session.create`, `parent.spawn`, `Client.create` and MCP `new` use the same setting names.
+
+| CLI | Python and MCP | Meaning |
+| --- | --- | --- |
+| `--effort high` | `effort="high"` | Session default on creation. On `send`, override only that turn by managed ID or name on `exec` or `protocol`. |
+| `--instructions TEXT` | `instructions="Review only."` | Append standing instructions at provider startup, including resumes. Keep task input in `prompt`. |
+| `--output-schema FILE` | `output_schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` | Request and validate a JSON object every turn. Read `output` from the completed turn. Use `exec` or `protocol`. |
+| `--max-runtime 600` | `max_runtime=600` | Positive seconds until AGP interrupts each turn, including provider startup. |
+| `--max-children 0` | `max_children=0` | Maximum open direct AGP children. Zero makes a leaf. Closing a child frees a slot. |
+| `--add-dir /path` | `add_dirs=["/path"]` | Request additional workspace directories from the provider. Repeat the flag for multiple paths. Prefer absolute paths. |
+
+Use Codex or Claude for provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
+
 ## Triage and report progress
 
 Start with `agp overview --json` or Python `Client().overview()`. Filter by `--attention`, `--provider`, `--cwd` (includes descendants) or `--managed`. Use `--all` for archived managed sessions. Operator CLI and Python include open external sessions by default. MCP requires `agp mcp --native` for those. Injected agents see only descendants.

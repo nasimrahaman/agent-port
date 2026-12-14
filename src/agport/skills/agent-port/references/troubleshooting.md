@@ -16,7 +16,10 @@ For a quiet PTY turn, ask the operator to inspect `agp attach ID -i`. The provid
 | Missing executable or directory | Verify the session's actual `cwd`, provider installation and daemon startup PATH. Run `agp providers --check --json` and inspect `reason`. |
 | Provider unavailable | For `signed_out`, ask the operator to sign in through the provider CLI and recheck. For unknown status or a timeout, check the CLI version and status command in the daemon environment. Keep credentials out of prompts and logs. Readiness does not test inference, quota or model access. |
 | Tool denied | Read recent `denied` events. Use permitted tools or report the blocked action. Headless provider permissions may differ from the interactive client. |
+| Claude PTY pauses after `--add-dir` | A new directory can trigger a trust prompt. The operator can inspect it with `agp attach ID -i` and decide whether to grant access. |
 | Provider rejected resume | Check native history and provider configuration. Preserve existing work. If the history is unavailable, create a new conversation with a concise verified handoff. |
+| Maximum runtime exceeded | This turn ended as `interrupted`. Inspect partial changes and any running children. A longer wait timeout cannot extend the worker's limit. |
+| Unsupported effort or schema | Check `providers` and the selected model. Choose a supported effort or a simpler object schema. Invalid JSON or a schema mismatch fails the turn. |
 | Unexpectedly empty diff | Check the worker's `cwd`, untracked files, committed changes and baseline. A fresh worktree excludes the caller's dirty files. |
 | Limit reached | Check `agp status --json`. Wait for jobs to finish, reuse a worker, or close finished children. Excess requests are rejected immediately. Defaults allow 3 delegation levels, 8 open children per parent and 16 concurrent turns, including supervisors. These limits leave total spend uncapped. |
 | Cannot see a session | Check the port, stable ID, parent scope and whether the name was released. Injected tools see descendants only. Keep the assigned scope. |

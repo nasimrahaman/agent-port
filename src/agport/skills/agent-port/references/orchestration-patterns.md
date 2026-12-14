@@ -15,8 +15,8 @@ Start from a repository with a commit. Record the base commit and check local ed
 ```sh
 git rev-parse HEAD
 git status --short
-agp new codex --worktree --json -p 'Fix empty input in parser.py only. Run parser tests. Return a short summary and test results. No delegation.'
-agp new claude --worktree --json -p 'Add a regression test for empty input in tests/test_parser.py only. Report failure on HEAD and the test name. No delegation.'
+agp new codex --worktree --max-children 0 --json -p 'Fix empty input in parser.py only. Run parser tests. Return a short summary and test results. No delegation.'
+agp new claude --worktree --max-children 0 --json -p 'Add a regression test for empty input in tests/test_parser.py only. Report failure on HEAD and the test name. No delegation.'
 ```
 
 Save each response before waiting. For every worker keep a small record of the task, ID, turn, cwd, base commit, event cursor and outcome. Worktrees have their own files and branch `agp/ID`. They share Git objects. Local edits, ignored configuration and installed dependencies may be absent there.

@@ -8,11 +8,18 @@ import subprocess
 import sys
 import time
 import tty
+from pathlib import Path
 
 args = sys.argv
 provider = os.path.basename(args[0])
 native = os.environ.get(f"AGP_FIXTURE_{provider.upper()}_ID", provider + "-thread")
 resume = "--resume" if provider == "claude" else "resume"
+
+
+def trace(**event):
+    if path := os.environ.get("AGP_FIXTURE_TRACE"):
+        with open(path, "a") as out:
+            print(json.dumps(event), file=out)
 
 
 def emit(**event):
@@ -37,6 +44,10 @@ def exercise(prompt):
 
 
 def answer(prompt, resumed):
+    if prompt == "structured":
+        return '{"ok": true}'
+    if prompt == "wrong-type":
+        return '{"ok": 1}'
     return ("resumed:" if resumed else "first:") + prompt
 
 
@@ -87,7 +98,10 @@ def claude():
                 "content": [{"type": "tool_use", "name": "Read"}, {"type": "text", "text": text}]
             },
         )
-        emit(type="result", subtype="success", result=text)
+        if prompt == "structured" and "--json-schema" in args:
+            emit(type="result", subtype="success", result="", structured_output={"ok": True})
+        else:
+            emit(type="result", subtype="success", result=text)
         if not streaming or prompt == "exit-after":
             return
         resumed = True
@@ -116,6 +130,15 @@ def codex():
     emit(id=init["id"], result={})
     assert read()["method"] == "initialized"
     start = read()
+    if start["method"] == "config/read":
+        config = {"developer_instructions": "Existing instructions"}
+        if existing := os.environ.get("AGP_FIXTURE_WRITABLE_ROOT"):
+            config["sandbox_workspace_write"] = {"writable_roots": [existing]}
+        emit(id=start["id"], result={"config": config})
+        if len(args) == 2:
+            return
+        start = read()
+    trace(start=start)
     assert start["params"]["sandbox"] == "workspace-write"
     assert start["params"]["approvalPolicy"] == "never"
     resumed = start["method"] == "thread/resume"
@@ -123,10 +146,21 @@ def codex():
         assert start["params"]["threadId"] == native
     else:
         assert start["method"] == "thread/start"
-    emit(id=start["id"], result={"thread": {"id": native}})
+    config = start["params"].get("config", {})
+    roots = config.get("sandbox_workspace_write", {}).get("writable_roots", [])
+    emit(
+        id=start["id"],
+        result={
+            "thread": {"id": native},
+            "model": "fixture",
+            "sandbox": {"writableRoots": roots},
+            "reasoningEffort": config.get("model_reasoning_effort"),
+        },
+    )
     for line in sys.stdin:
         turn = json.loads(line)
         assert turn["method"] == "turn/start"
+        trace(turn=turn["params"])
         prompt = turn["params"]["input"][0]["text"]
         turn_id = str(turn["id"])
         ack = {"turn": {"id": turn_id}}
@@ -202,10 +236,14 @@ def terminal():
 
 
 if __name__ == "__main__":
+    schema = None
+    if "--output-schema" in args:
+        schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
+    trace(argv=args[1:], schema=schema)
     if provider == "claude":
         server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["agp"]
         assert server["args"][-1] == os.environ["AGP_PARENT"]
-    else:
+    elif args[1:] != ["app-server"]:
         assert "mcp_servers.agp" in str(args) and "agport.mcp" in str(args)
     if resume in args:
         assert args[args.index(resume) + 1] == native
