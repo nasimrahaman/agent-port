@@ -79,7 +79,7 @@ Backend selection is available in `agport` 0.2.0 and later. When upgrading
 from 0.1.0, the new daemon migrates the SQLite journal on startup.
 
 ```sh
-agp providers --json
+agp providers --check --json
 agp new claude --backend protocol -n plan -p "Summarize the architecture."
 agp new codex --backend exec -n review -p "Review the last commit."
 agp new claude --backend pty -n pair -p "Walk me through the test failures."
@@ -103,6 +103,30 @@ For interactive workflows, choose `pty` and use the same `send`, `wait`,
 `interrupt` and `close` commands. `show --json` and `ls --managed --json` include the
 backend and current provider PID when resident. Treat the session ID as the
 stable handle.
+
+### Check provider readiness
+
+`agp providers` lists installed CLIs, default backends and capabilities without
+launching either CLI. Add `--check` to see CLI versions, sign-in state and local
+readiness. Use `agp providers --check --json`, Python `Client().providers(check=True)`
+or MCP `providers(check=true)` before choosing a worker.
+
+The daemon runs each installed CLI's `--version` and either `codex login status`
+or `claude auth status --json` in its own environment. The checks run in parallel
+with a five-second timeout per command. AGP returns only the parsed version and
+status fields. It never opens credential stores or sends a prompt.
+
+- `ready` is true when the CLI reports a recognizable version and confirms login.
+  The built-in `echo` is always ready and has no CLI version or login.
+- `authenticated` is true for a confirmed login, false for an explicit sign-out,
+  and null when unknown or inapplicable. `version` is a string or null.
+- `reason` is null when ready, otherwise `missing_cli`, `signed_out`,
+  `auth_unknown`, `version_unknown` or `timeout`.
+
+A successful report exits 0 even if a provider is unavailable. Check each
+provider's `ready` flag. Model access, quota, network connectivity and backend
+compatibility are untested. After signing in through the provider CLI, rerun
+the check to get current results.
 
 ### Join an interactive turn
 
@@ -521,7 +545,7 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | MCP tool | Purpose |
 | --- | --- |
 | `prime` | Read the agent guide as Markdown. Pass a `topic` for one reference. |
-| `providers` | Inspect available backends, defaults and CLI installation status. |
+| `providers` | Inspect backends, defaults and CLI installation. Set `check=true` to check version and login. |
 | `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`. Standalone clients can pass an absolute `cwd`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
 | `overview` | Get a bounded page of session summaries. Set `attention` to focus on potential problems. |

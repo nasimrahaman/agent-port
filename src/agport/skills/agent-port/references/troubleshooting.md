@@ -13,7 +13,8 @@ For a quiet PTY turn, ask the operator to inspect `agp attach ID -i`. The provid
 
 | Symptom | Action |
 | --- | --- |
-| Missing executable or directory | Verify the session's actual `cwd`, provider installation and daemon startup PATH. Check the provider CLI's own login in that environment. Keep credentials out of prompts and logs. |
+| Missing executable or directory | Verify the session's actual `cwd`, provider installation and daemon startup PATH. Run `agp providers --check --json` and inspect `reason`. |
+| Provider unavailable | For `signed_out`, ask the operator to sign in through the provider CLI and recheck. For unknown status or a timeout, check the CLI version and status command in the daemon environment. Keep credentials out of prompts and logs. Readiness does not test inference, quota or model access. |
 | Tool denied | Read recent `denied` events. Use permitted tools or report the blocked action. Headless provider permissions may differ from the interactive client. |
 | Provider rejected resume | Check native history and provider configuration. Preserve existing work. If the history is unavailable, create a new conversation with a concise verified handoff. |
 | Unexpectedly empty diff | Check the worker's `cwd`, untracked files, committed changes and baseline. A fresh worktree excludes the caller's dirty files. |

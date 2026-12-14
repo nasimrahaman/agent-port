@@ -37,7 +37,11 @@ def parser():
         choices=SKILL_PROVIDERS,
         help="default: install for CLIs on PATH, check or uninstall for both providers",
     )
-    command("providers", "list managed backends and capabilities")
+    command("providers", "list managed backends and capabilities").add_argument(
+        "--check",
+        action="store_true",
+        help="check CLI versions and sign-in without sending prompts",
+    )
     new = command("new", "create a session and optionally start a turn")
     new.add_argument("provider", choices=PROVIDERS)
     new.add_argument("-n", "--name")
@@ -181,6 +185,27 @@ def output(result, as_json):
         print(result)
 
 
+def provider_results(rows, check, as_json):
+    if as_json:
+        return output(rows, True)
+    if check:
+        print(f"{'PROVIDER':10} {'VERSION':15} {'LOGIN':12} {'READY':10} {'DEFAULT':10} BACKENDS")
+    for provider, info in rows.items():
+        backends = ", ".join(info["backends"])
+        if not check:
+            missing = "" if info["installed"] else "  CLI missing"
+            print(f"{provider:8} {backends}  (default {info['default']}){missing}")
+            continue
+        version = info["version"] or ("unknown" if info["installed"] else "missing")
+        login = {True: "signed in", False: "signed out", None: "unknown"}[info["authenticated"]]
+        if provider == "echo":
+            version, login = "built-in", "n/a"
+        ready = "yes" if info["ready"] else "no"
+        if info["reason"] == "timeout":
+            ready = "timeout"
+        print(f"{provider:10} {version:15} {login:12} {ready:10} {info['default']:10} {backends}")
+
+
 def skill_results(result, as_json):
     providers = result["providers"]
     if as_json:
@@ -308,15 +333,7 @@ def execute(a):
     client = Client(autostart=op not in ("status", "stop"))
     args = {"session": a.session} if hasattr(a, "session") else {}
     if op == "providers":
-        rows = client.providers()
-        if a.json:
-            return output(rows, True)
-        for provider, info in rows.items():
-            missing = "" if info["installed"] else "  CLI missing"
-            print(
-                f"{provider:8} {', '.join(info['backends'])}  (default {info['default']}){missing}"
-            )
-        return
+        return provider_results(client.providers(check=a.check), a.check, a.json)
     if op == "attach" and a.interactive:
         if a.json:
             raise PortError("Interactive attachment needs a terminal. Omit --json.")

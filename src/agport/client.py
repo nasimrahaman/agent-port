@@ -37,8 +37,16 @@ class Client:
         except OSError as e:
             raise PortError(f"Daemon connection failed: {e}") from e
 
-    def providers(self):
-        return self.call("providers")
+    def providers(self, *, check=False):
+        """Optionally check local CLI versions and sign-in state without sending prompts."""
+        rows = self.call("providers", check=check)
+        if check and any("ready" not in row for row in rows.values()):
+            # Earlier daemons silently ignore extra arguments.
+            raise PortError(
+                "The running daemon does not support provider checks. "
+                "Check agp status and retry after the daemon upgrade."
+            )
+        return rows
 
     def create(
         self,

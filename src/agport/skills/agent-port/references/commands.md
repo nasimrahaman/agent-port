@@ -24,6 +24,7 @@ agp close "$id"
 | CLI | MCP equivalent | Use |
 | --- | --- | --- |
 | `agp providers --json` | `providers()` | Check defaults, installed CLIs and backend capabilities. |
+| `agp providers --check --json` | `providers(check=true)` | Check versions and login in the daemon environment without sending prompts. Choose a provider with `ready=true`. |
 | `agp ls --managed --json` | `list()` | Find open managed sessions, including finished turns. |
 | `agp overview --managed --json` | `overview()` | Check counts and recent activity. Prioritize sessions needing attention. |
 | `agp report blocked "Need test data"` | `report(state="blocked", summary="Need test data")` | Record progress from inside your running managed turn. |
@@ -41,7 +42,7 @@ agp close "$id"
 MCP examples use named arguments. Send a JSON object such as `{"session":"abc123def456","turn":2,"timeout":15}` to the corresponding tool.
 
 - For `new`, choose `codex`, `claude`, or `echo`. Optional flags include `--backend MODE`, `-n NAME`, `-m MODEL` and operator-only `-C DIR`. MCP uses `backend`, `name`, `model` and absolute `cwd`. Children inherit their parent's workspace.
-- Codex defaults to `protocol` and Claude to `exec`. Both also support `pty`. Echo accepts only `exec`. Backend selection applies to one session, including after a restart. Choose it on creation or adoption. With Python use `Client().providers()`, `Session.create("codex", backend="pty")` or `parent.spawn("claude", backend="protocol")`.
+- Codex defaults to `protocol` and Claude to `exec`. Both also support `pty`. Echo accepts only `exec`. Backend selection applies to one session, including after a restart. Choose it on creation or adoption. With Python use `Client().providers(check=True)`, `Session.create("codex", backend="pty")` or `parent.spawn("claude", backend="protocol")`.
 - Read a multiline prompt with `agp new claude -p -` or `agp send ID -` from stdin. Prompts must contain non-whitespace text and fit in 250,000 characters.
 - Use `--wait` on managed `new` or `send` to print the answer, or the turn record with `--json`. For long jobs, dispatch with `--json` first and save the returned ID and turn before calling `wait`. A timeout alone gives no structured session ID.
 - `agp attach ID --after SEQ --json` follows events across turns. Ctrl-C detaches. Prefer bounded reads in automation.

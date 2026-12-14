@@ -17,7 +17,11 @@ NUMBER = {"type": "integer", "minimum": 0}
 SESSION = {"type": "string", "description": "Session ID or name"}
 BACKEND = {**TEXT, "enum": list(BACKENDS), "description": "See providers for supported modes"}
 TOOLS = {
-    "providers": ("List managed providers, default backends and session capabilities.", [], {}),
+    "providers": (
+        "List providers and backends. Set check=true to check CLI versions and login without inference.",
+        [],
+        {"check": BOOL},
+    ),
     "prime": (
         "Read the agent-port operating guide. Omit topic for a quick start.",
         [],
@@ -212,6 +216,8 @@ def invoke(client, name, args, *, native=False):
             raise PortError(f"Invalid argument: {key}")
     if name == "prime":
         return guide(mcp=True, **args)
+    if name == "providers":
+        return client.providers(**args)
     if name == "new":
         return client.create(**args)
     if name in ("overview", "search"):

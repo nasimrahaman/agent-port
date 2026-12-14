@@ -15,6 +15,7 @@ from . import __version__, claude_live, native, native_wait, providers, transpor
 from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
 from .overview import overview, report
+from .readiness import check_providers
 from .search import search
 from .store import Store
 
@@ -92,6 +93,7 @@ class Port:
         self.registry = asyncio.Lock()
         self.cancelling = set()
         self.posting = set()
+        self.provider_check = None
 
     def notify(self):
         self.changed.set()
@@ -401,7 +403,15 @@ class Port:
         if self.stopping.is_set():
             raise PortError("Daemon stopping")
         if op == "providers":
-            return capabilities()
+            check = args.get("check", False)
+            if not isinstance(check, bool):
+                raise PortError("Expected a boolean for check")
+            if not check:
+                return capabilities()
+            # Share simultaneous probes, but never cache a previous login state.
+            if self.provider_check is None or self.provider_check.done():
+                self.provider_check = asyncio.create_task(check_providers())
+            return await self.provider_check
         if op in (
             "discover",
             "inspect",
