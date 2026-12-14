@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agport import Client, PortError, Session, TurnError
-from agport.dashboard import page, snapshot
+from agport.dashboard import loopback_host, page, snapshot
 from agport.mcp import invoke
 from agport.providers import launch
 from agport.store import Store
@@ -358,6 +358,27 @@ class Integration(PortTestCase):
         session.close()
         self.assertTrue(checkout.exists())
         self.assertEqual((self.project / "version").read_text(), "one")
+
+    def test_dashboard_accepts_forwarded_loopback_ports(self):
+        for host in (
+            "127.0.0.1:8765",
+            "127.0.0.1:8768",
+            "localhost:8768",
+            "[::1]:8768",
+            "localhost",
+        ):
+            self.assertTrue(loopback_host(host), host)
+        for host in (
+            "",
+            "0.0.0.0:8768",
+            "example.org:8768",
+            "localhost.example.org:8768",
+            "127.0.0.1@example.org:8768",
+            "localhost:0",
+            "[::1]:65536",
+            "127.0.0.1:",
+        ):
+            self.assertFalse(loopback_host(host), host)
 
     def test_snapshot_escapes_markup(self):
         session = Session.create("echo", prompt="</script><script>alert('x')</script>")

@@ -599,6 +599,11 @@ URL private. `agp dashboard --snapshot sessions.html` writes a self-contained
 copy, **including transcripts for archived sessions**. The file must not already
 exist.
 
+For a remote dashboard on port 8765, run
+`ssh -N -L 127.0.0.1:8768:127.0.0.1:8765 your-host` on your laptop.
+In the printed URL, change only the port to `8768`. Keep the private path
+and trailing slash. With agport 0.3.2 and earlier, use matching ports on both ends.
+
 ## How it works
 
 ```text

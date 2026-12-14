@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,6 +10,13 @@ from urllib.parse import urlsplit
 
 from .client import Client
 from .common import PortError
+
+
+def loopback_host(host):
+    # SSH forwards the browser's Host header, including the local end's port.
+    # Accept only literal loopback hosts, never arbitrary names that resolve locally.
+    match = re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?", host.lower())
+    return bool(match and (match[1] is None or 1 <= int(match[1]) <= 65535))
 
 
 def activity(client, session, native):
@@ -48,7 +56,8 @@ def serve(port, output=None, *, native=False):
             pass  # The URL is a secret.
 
         def do_GET(self):
-            if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            hosts = self.headers.get_all("Host", [])
+            if len(hosts) != 1 or not loopback_host(hosts[0]):
                 return self.send_error(403)
             route = urlsplit(self.path).path
             content = "application/json"
