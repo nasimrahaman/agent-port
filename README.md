@@ -30,13 +30,14 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-**Upgrading to 0.3.2** — Run `python -m pip install --upgrade agport`, then use
+**Upgrading to 0.3.3** — Run `python -m pip install --upgrade agport`, then use
 `agp overview --json` or another daemon-backed operator command.
 AGP reuses an equal or newer daemon and replaces an older one when idle.
 If managed turns are running, the old daemon keeps serving commands. A
 background helper waits for all turns to finish and upgrades it automatically,
 even if the initiating CLI has exited. Features added since the old daemon
-started may be unavailable until the upgrade finishes.
+started may be unavailable until the upgrade finishes. Once upgraded, run
+`agp providers --check` to see CLI versions, sign-in state and local readiness.
 
 `agp status --json` reports `client_version`, `daemon_version` and
 `upgrade_pending` without starting or replacing the daemon. Versions through
