@@ -56,6 +56,9 @@ def capabilities():
                     "session_options": session_options(provider, backend),
                     "effort_levels": list(EFFORTS.get(provider, ())),
                     "turn_effort": provider in EFFORTS and backend != "pty",
+                    "context": provider != "echo",
+                    "compact": provider != "echo" and backend != "pty",
+                    "compact_instructions": provider == "claude" and backend != "pty",
                 }
                 for backend in (BACKENDS if provider != "echo" else ("exec",))
             },

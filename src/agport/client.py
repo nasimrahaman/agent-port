@@ -153,6 +153,19 @@ class Client:
     def adopt(self, ref, *, name=None, backend=None):
         return self.call("adopt", session=ref, name=name, backend=backend)
 
+    def context(self, session):
+        """Read the latest observed token counts without starting a turn."""
+        return self.call("context", session=session)
+
+    def compact(self, session, *, instructions=None, wait=False, timeout=None):
+        """Start manual compaction as a numbered turn. Claude accepts focus instructions."""
+        if ":" in session:
+            raise PortError("Compaction requires a managed ID or name. Adopt saved sessions first.")
+        if timeout is not None and (not wait or not math.isfinite(timeout) or timeout < 0):
+            raise PortError("Compaction timeout requires wait and finite nonnegative seconds")
+        row = self.call("compact", session=session, instructions=instructions)
+        return self.wait(row["id"], row["turn"], timeout) if wait else row
+
     def send(
         self, session, prompt, *, effort=None, allow_live=True, tmux=False, wait=False, timeout=None
     ):
@@ -275,6 +288,13 @@ class Session:
 
     def info(self):
         return self.client.call("show", session=self.id)
+
+    def context(self):
+        return self.client.context(self.id)
+
+    def compact(self, instructions=None):
+        self._turn = self.client.compact(self.id, instructions=instructions)["turn"]
+        return self._turn
 
     def send(self, prompt, *, effort=None):
         row = self.client.send(self.id, prompt, effort=effort)

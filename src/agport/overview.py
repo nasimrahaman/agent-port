@@ -1,15 +1,13 @@
 """Small, evidence-based session summaries for supervisors."""
 
 import asyncio
-import io
 import json
 from collections import Counter
 from pathlib import Path
 
-from . import native
+from . import context, native
 from .common import OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
 
-TAIL = 256 * 1024
 ATTENTION = ("blocked", "needs-input", "failed", "interrupted")
 CODEX_EVENTS = {
     "task_started": "running",
@@ -49,8 +47,8 @@ def managed_summary(store, row):
         "state": row["status"],
         "basis": "turn",
     }
-    for field in ("name", "parent"):
-        if row[field]:
+    for field in ("name", "parent", "context", "operation"):
+        if row.get(field):
             result[field] = row[field]
     if not number:
         result["basis"] = "session"
@@ -94,22 +92,16 @@ def managed_summary(store, row):
 
 def read_tail(item, result):
     """Look only at complete records in a bounded window, including Codex lifecycle events."""
-    if not item.path:
+    window, truncated = context.tail(item)
+    if window is None:
         result["history"] = "unavailable"
         return
-    try:
-        with item.path.open("rb") as stream:
-            start = max(0, stream.seek(0, 2) - TAIL)
-            stream.seek(max(0, start - 1))
-            window = io.BytesIO(stream.read(TAIL + 1))
-    except OSError:
-        result["history"] = "unavailable"
-        return
-    if start:
-        window.readline()
+    if truncated:
         result["history"] = "tail"
     signal = None
     for _, _, row in native.records(window):
+        if usage := context.from_record(item, row):
+            result["context"] = usage
         if item.provider == "codex" and row.get("type") == "event_msg":
             payload = row.get("payload")
             kind = payload.get("type") if isinstance(payload, dict) else None

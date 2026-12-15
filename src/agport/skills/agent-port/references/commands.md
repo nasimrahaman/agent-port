@@ -30,6 +30,8 @@ agp close "$id"
 | `agp report blocked "Need test data"` | `report(state="blocked", summary="Need test data")` | Record progress from inside your running managed turn. |
 | `agp search "retry" --managed --since 7d --json` | `search(query="retry", since="7d")` | Search managed prompts and replies, including closed sessions. |
 | `agp show ID --json` | `show(session=ID)` | Check parent, workspace and latest turn. |
+| `agp context ID --json` | `context(session=ID)` | Read estimated context tokens and window without sending a prompt. |
+| `agp compact ID --json` | `compact(session=ID)` | Start a compaction turn. Save the ID and turn and call `wait`. |
 | `agp new codex --worktree -p "task" --json` | `new(provider="codex", worktree=true, prompt="task")` | Create and start. Omit the prompt to create an idle session. |
 | `agp send ID "task" --json` | `send(session=ID, prompt="task")` | Continue an existing conversation. |
 | `agp wait ID --turn 2 -t 15 --json` | `wait(session=ID, turn=2, timeout=15)` | Retrieve that turn. Repeat MCP waits while running. |
@@ -71,6 +73,12 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--add-dir /path` | `add_dirs=["/path"]` | Request additional workspace directories from the provider. Repeat the flag for multiple paths. Prefer absolute paths. |
 
 Use Codex or Claude for provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
+
+## Context and compaction
+
+Read `agp context ID --json`, Python `session.context()` or MCP `context` before deciding to compact. Check the observation time. Unknown values are null. Operator CLI and Python also accept provider-prefixed IDs. Standalone MCP requires `--native` for those.
+
+Preserve key details first. For an idle managed Claude or Codex worker on `exec` or `protocol`, use `agp compact ID --wait --json`. Only Claude accepts `--instructions "Preserve tests and decisions"` or MCP `instructions`. Python `n = session.compact()` starts the operation. Collect with `session.wait(turn=n)` or use `Client().compact(id, wait=True)` for the record. Check for completion on that turn before sending another prompt. Compaction may use provider quota.
 
 ## Triage and report progress
 

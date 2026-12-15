@@ -112,6 +112,19 @@ TOOLS = {
         },
     ),
     "show": ("Inspect session state and working directory.", ["session"], {"session": SESSION}),
+    "context": (
+        "Read latest estimated context usage without starting a turn. Unknown counts are null.",
+        ["session"],
+        {"session": SESSION},
+    ),
+    "compact": (
+        "Summarize history in an idle managed exec or protocol session. Use wait on the returned turn.",
+        ["session"],
+        {
+            "session": SESSION,
+            "instructions": {**TEXT, "description": "Claude only. What to preserve."},
+        },
+    ),
     "send": (
         "Start a new turn in an idle session. Use wait to collect the answer.",
         ["session", "prompt"],
@@ -257,6 +270,12 @@ def invoke(client, name, args, *, native=False):
         return client.providers(**args)
     if name == "new":
         return client.create(**args)
+    if name == "context":
+        if ":" in args["session"] and (not native or client.parent):
+            raise PortError("Native context requires an operator running agp mcp --native")
+        return client.context(**args)
+    if name == "compact":
+        return client.compact(**args)
     if name in ("overview", "search"):
         if not native or client.parent:
             args = {**args, "managed": True}

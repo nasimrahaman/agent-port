@@ -9,7 +9,7 @@ Run `agp skill install` once. Check links with `agp skill status`.
 
 Check login and options with `agp providers --check --json` or MCP `providers(check=true)`. Use `--backend exec` per turn, `protocol` for reuse or `pty` for `agp attach ID -i` (Ctrl-] detaches).
 
-1. **Check progress.** Run `agp overview --json` or MCP `overview`. Check attention first. A completed turn may still leave work. Find history with `agp search "phrase" --json`. Check provider, directory and parent before reuse. Leave unrelated sessions alone.
+1. **Check progress.** Use `agp overview --json` or MCP `overview`. Check attention first. Find history with `agp search "phrase" --json`. Check provider, directory and parent before reuse. Leave unrelated sessions alone.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Choose `claude` for Claude Code or `echo` for offline tests. Scope workers with `--instructions`, `--effort high`, `--max-runtime 600` and `--max-children 0` for leaves. See commands for `--output-schema` and `--add-dir`. Save **id and turn**.
 3. **Isolate writers.** Add `--worktree` to each new writer in Git. Each starts at committed HEAD without local edits. Otherwise sessions share files. Launch independent tasks before waiting.
 4. **Collect.** Run `agp wait ID --turn N --timeout 60 --json`. Read `answer` on `completed` and `error` on `failed` or `interrupted`. Exit 124 leaves work running. Wait again on the same pair. Only one turn runs per session. For progress use `agp logs ID --limit 8 --json`, then `--after LAST_SEQ`.
@@ -17,7 +17,9 @@ Check login and options with `agp providers --check --json` or MCP `providers(ch
 
 Operator `agp wait REF -t 60` reads native replies. Add `--next` for a new one. `agp send REF "task" --wait` adopts saved chats or uses live input. Claude posts are unconfirmed. Inspect before retrying.
 
-Operator `agp new` creates a root. Injected MCP `new` or Python `parent.spawn(...)` creates a child. Check automatic idle upgrades with `agp status`.
+Check `agp context ID --json`. To summarize history, use `agp compact ID --wait` on idle exec or protocol sessions.
+
+Operator `agp new` creates a root. Injected MCP `new` or Python `parent.spawn(...)` creates a child. Check idle upgrades with `agp status`.
 
 Injected MCP sees descendants only. Pass IDs as `session`. Repeat `wait` on `running`. During your turn use `report(state="blocked", summary="Need test data")` for blockers, or report `needs-input`, `working` or `done`.
 

@@ -311,6 +311,58 @@ By default the JSON page fits 8,192 UTF-8 bytes and 20 sessions. Set
 If `next_offset` is non-null, pass it as `--offset` with the same filters.
 Counts cover every matching session. Ordering can change between live reads.
 
+## Check context and compact a session
+
+```sh
+agp context reviewer --json
+agp compact reviewer --wait
+agp context reviewer
+```
+
+`context` reads the last observed token counts without sending a prompt,
+spending model quota or adopting an external session. It also accepts
+`claude:ID` and `codex:ID` for operators. Look for `context` in
+`show --json`, `overview --json`, and the dashboard. The reading can lag
+an active turn. Compare its `turn` and `observed_at` with the latest activity.
+
+```json
+{
+  "session": "abc123def456", "turn": 7,
+  "used_tokens": 142000, "window_tokens": 258400,
+  "remaining_tokens": 116400, "used_percent": 54.95,
+  "estimated": true, "source": "codex_usage", "observed_at": 1764800123.0
+}
+```
+
+Counts estimate current occupancy from the latest provider measurement.
+Codex reports the most recent request's total. Claude usage includes
+cached input and output from the latest main assistant response. The
+model's full window can exceed Claude's auto-compaction threshold. A
+Claude `/context` report uses the effective window when available. External
+and PTY sessions rely on the transcript tail, which can omit the window
+or all usage. Unknown fields are null. Never assume a missing count is zero.
+
+Use `compact` when you want the provider to summarize earlier history
+and continue the same managed conversation. This can consume quota and
+lose details. Save important decisions and file paths first. On Claude
+you can specify what to keep.
+
+```sh
+agp compact tests --instructions 'Keep the failing test names and reproduction steps.' --json
+```
+
+Without `--wait` this starts a numbered turn. Save `id` and `turn` and
+poll with `agp wait ID --turn N --json`. A successful compaction returns
+`operation: "compact"` and `answer: "Context compacted"`. It uses the
+usual job limit, runtime limit and interrupt handling. Output schemas
+apply again on the next regular prompt.
+
+Compaction requires an idle managed Claude or Codex session with history
+on `exec` or `protocol`. For Codex `exec`, AGP briefly resumes the same
+thread through the Codex app server. Subsequent prompts still use `exec`.
+Use the original terminal for interactive sessions. AGP never compacts
+on a threshold of its own. Provider auto-compaction still applies.
+
 ## Search conversations
 
 Find a session by something you or the agent said, even if the session has
@@ -608,6 +660,8 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |
 | `search` | Find a literal `query` in visible prompts and replies. Filter by `provider`, `cwd`, `since`, `open` and `limit`. |
 | `send` | Submit a `prompt` to a `session` with optional one-turn `effort`. Save the returned `turn`. |
+| `context` | Read estimated context usage for a `session`. Native IDs require operator MCP with `--native`. |
+| `compact` | Start a manual compaction turn for a managed `session`. Claude accepts optional `instructions`. |
 | `wait` | Pass `session` and managed `turn`. With `--native`, use a native ID and optional `turn_id`, `next` or `after`. On `running`, repeat with the returned cursor and turn ID if present. |
 | `events` | Read a page from `session`. Pass the last `seq` as `after` to continue. |
 | `diff` | Read Git status and tracked changes against HEAD, up to 250,000 characters. |
@@ -648,6 +702,11 @@ Reconnect with `Session(id_or_name)`. Use `session.info()`, `session.diff()`,
 turn it sent. A fresh handle waits for the current or most recent turn. A wait
 timeout leaves the worker running. Use `Client().wait(id, turn=number)` for the
 full record, including failed and interrupted turns.
+
+Use `session.context()` or `Client().context(id)` for the latest token
+estimate. `number = session.compact()` returns the new turn number for
+`session.wait(turn=number)`. For the full result in one call, use
+`Client().compact(id, wait=True, timeout=120)`. Pass `instructions=` for Claude.
 
 ```python
 for event in reviewer.events(after=0, follow=True):

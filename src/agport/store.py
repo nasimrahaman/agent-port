@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS session_options (
 CREATE TABLE IF NOT EXISTS turns (
     session TEXT REFERENCES sessions(id), turn INTEGER, prompt TEXT NOT NULL,
     status TEXT NOT NULL, answer TEXT, error TEXT, started REAL NOT NULL, finished REAL,
-    effort TEXT, PRIMARY KEY (session, turn)
+    effort TEXT, operation TEXT NOT NULL DEFAULT 'send', context TEXT, PRIMARY KEY (session, turn)
 );
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY, session TEXT REFERENCES sessions(id), turn INTEGER,
@@ -37,6 +37,26 @@ CREATE VIEW IF NOT EXISTS overview AS
     FROM sessions s LEFT JOIN turns t ON t.session=s.id AND
       t.turn=(SELECT max(turn) FROM turns WHERE session=s.id);
 """
+
+
+SUMMARY = """
+    SELECT o.*,
+        (SELECT operation FROM turns WHERE session=o.id ORDER BY turn DESC LIMIT 1) AS operation,
+        (SELECT context FROM turns WHERE session=o.id AND context IS NOT NULL
+         ORDER BY turn DESC LIMIT 1) AS context
+    FROM overview o
+"""
+
+
+def decode(row):
+    result = dict(row)
+    if result.get("context"):
+        result["context"] = json.loads(result["context"])
+    else:
+        result.pop("context", None)
+    if result.get("operation") != "compact":
+        result.pop("operation", None)
+    return result
 
 
 class Store:
@@ -55,8 +75,16 @@ class Store:
                     self.db.execute(
                         "UPDATE sessions SET backend=? WHERE provider=?", (backend, provider)
                     )
-        if "effort" not in {r["name"] for r in self.db.execute("PRAGMA table_info(turns)")}:
+        columns = {r["name"] for r in self.db.execute("PRAGMA table_info(turns)")}
+        if "effort" not in columns:
             self.db.execute("ALTER TABLE turns ADD COLUMN effort TEXT")
+        if "operation" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN operation TEXT NOT NULL DEFAULT 'send'")
+        if "context" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN context TEXT")
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS measured ON turns(session, turn) WHERE context IS NOT NULL"
+        )
         for row in self.db.execute(
             "SELECT session,turn FROM turns WHERE status='running'"
         ).fetchall():
@@ -64,7 +92,7 @@ class Store:
 
     def get(self, ref):
         row = self.db.execute(
-            "SELECT * FROM overview WHERE id=? OR (name=? AND closed IS NULL)", (ref, ref)
+            SUMMARY + " WHERE id=? OR (name=? AND closed IS NULL)", (ref, ref)
         ).fetchone()
         if not row:
             raise PortError(f"No session {ref!r}")
@@ -72,13 +100,13 @@ class Store:
         options = self.db.execute(
             "SELECT settings FROM session_options WHERE session=?", (row["id"],)
         ).fetchone()
-        return {**row, **json.loads(options[0])} if options else dict(row)
+        return {**decode(row), **json.loads(options[0])} if options else decode(row)
 
     def sessions(self, include_closed=False):
-        sql = "SELECT * FROM overview"
+        sql = SUMMARY
         if not include_closed:
             sql += " WHERE closed IS NULL"
-        return [dict(row) for row in self.db.execute(sql + " ORDER BY created")]
+        return [decode(row) for row in self.db.execute(sql + " ORDER BY created")]
 
     def log(self, sid, number, kind, text):
         self.db.execute(
@@ -148,13 +176,21 @@ class Store:
             self.db.execute("UPDATE sessions SET closed=? WHERE id=?", (time.time(), sid))
             self.log(sid, 0, "closed", "")
 
-    def start(self, sid, number, prompt, *, effort=None):
+    def start(self, sid, number, prompt, *, effort=None, operation="send"):
         with self.db:
             self.db.execute(
-                "INSERT INTO turns(session,turn,prompt,status,started,effort) VALUES(?,?,?,'running',?,?)",
-                (sid, number, prompt, time.time(), effort),
+                "INSERT INTO turns(session,turn,prompt,status,started,effort,operation) "
+                "VALUES(?,?,?,'running',?,?,?)",
+                (sid, number, prompt, time.time(), effort, operation),
             )
             self.log(sid, number, "prompt", prompt)
+
+    def measure(self, sid, number, usage):
+        with self.db:
+            self.db.execute(
+                "UPDATE turns SET context=? WHERE session=? AND turn=?",
+                (json.dumps({**usage, "turn": number}), sid, number),
+            )
 
     def emit(self, sid, number, kind, text):
         with self.db:
@@ -176,7 +212,7 @@ class Store:
         ).fetchone()
         if not row:
             raise PortError(f"No turn {number} in {sid}")
-        return dict(row)
+        return decode(row)
 
     def brief(self, sid, number):
         """Read only previews and signals from one turn, newest event first."""

@@ -328,6 +328,8 @@ class Integration(PortTestCase):
                 "report",
                 "search",
                 "show",
+                "context",
+                "compact",
                 "send",
                 "wait",
                 "events",

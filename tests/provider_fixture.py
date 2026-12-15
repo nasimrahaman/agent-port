@@ -58,8 +58,57 @@ def claude():
     resumed = resume in args
     while True:
         prompt = read()["message"]["content"] if streaming else sys.stdin.read()
-        emit(type="system", subtype="init", session_id=native)
+        emit(type="system", subtype="init", session_id=native, model="fixture")
         exercise(prompt)
+        if prompt.startswith("/compact"):
+            trace(compact=prompt)
+            assert "--json-schema" not in args
+            if prompt != "/compact skip":
+                emit(
+                    type="system",
+                    subtype="compact_boundary",
+                    compact_metadata={"trigger": "manual", "pre_tokens": 400, "post_tokens": 82},
+                )
+            emit(
+                type="result",
+                subtype="success",
+                result="No summary" if prompt.endswith("skip") else "",
+                modelUsage={"fixture": {"contextWindow": 1000}},
+            )
+            if not streaming:
+                return
+            continue
+        if prompt == "measure":
+            emit(
+                type="assistant",
+                message={
+                    "content": [],
+                    "usage": {
+                        "input_tokens": 100,
+                        "cache_read_input_tokens": 200,
+                        "cache_creation_input_tokens": 90,
+                        "output_tokens": 10,
+                    },
+                },
+            )
+            emit(
+                type="assistant",
+                parent_tool_use_id="subagent",
+                message={"content": [], "usage": {"input_tokens": 5000}},
+            )
+            emit(
+                type="result",
+                subtype="success",
+                result="measured",
+                usage={"input_tokens": 5600},
+                modelUsage={
+                    "fixture": {"contextWindow": 1000, "inputTokens": 99999},
+                    "other": {"contextWindow": 6000},
+                },
+            )
+            if not streaming:
+                return
+            continue
         if prompt in ("report-blocked", "report-done"):
             request = {
                 "id": 1,
@@ -159,11 +208,36 @@ def codex():
     )
     for line in sys.stdin:
         turn = json.loads(line)
+        if turn["method"] == "thread/compact/start":
+            trace(compact=turn["params"])
+            assert turn["params"] == {"threadId": native}
+            tid = "compact-" + str(turn["id"])
+            params = {"threadId": native, "turnId": tid}
+            emit(method="turn/started", params={"threadId": native, "turn": {"id": tid}})
+            emit(id=turn["id"], result={})
+            behavior = os.environ.get("AGP_FIXTURE_COMPACT")
+            if behavior == "sleep":
+                assert read()["method"] == "turn/interrupt"
+                return
+            if behavior != "missing":
+                codex_usage(tid, 85)
+                emit(
+                    method="item/completed",
+                    params={**params, "item": {"type": "contextCompaction"}},
+                )
+            result = {"id": tid, "status": "completed"}
+            if behavior == "fail":
+                result.update(status="failed", error={"message": "cannot summarize"})
+            emit(method="turn/completed", params={"threadId": native, "turn": result})
+            continue
         assert turn["method"] == "turn/start"
         trace(turn=turn["params"])
         prompt = turn["params"]["input"][0]["text"]
         turn_id = str(turn["id"])
         ack = {"turn": {"id": turn_id}}
+        if prompt == "measure":
+            codex_usage(turn_id, 400)
+            codex_usage("different", 900)
         if prompt != "early":
             emit(id=turn["id"], result=ack)
         if prompt == "sleep":
@@ -187,6 +261,21 @@ def codex():
         if prompt == "exit-after":
             return
         resumed = True
+
+
+def codex_usage(turn, used):
+    emit(
+        method="thread/tokenUsage/updated",
+        params={
+            "threadId": native,
+            "turnId": turn,
+            "tokenUsage": {
+                "last": {"totalTokens": used},
+                "total": {"totalTokens": 60000},
+                "modelContextWindow": 1000,
+            },
+        },
+    )
 
 
 def terminal():

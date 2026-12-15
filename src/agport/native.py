@@ -177,7 +177,7 @@ def codex_live(root):
             yield Native("codex", path.stem, "", 0, status=status, kind="writer")
 
 
-def scan(provider=None, *, saved=False, prefix=""):
+def scan(provider=None, *, saved=False, prefix="", ids=None):
     """Merge native registrations with saved transcripts, keyed by provider and UUID."""
     if provider not in (None, "claude", "codex"):
         raise PortError("Expected claude or codex")
@@ -187,7 +187,9 @@ def scan(provider=None, *, saved=False, prefix=""):
         live = claude_live(root) if name == "claude" else codex_live(root)
         rows = {}
         for row in live:
-            if not row.native_id.startswith(prefix):
+            if not row.native_id.startswith(prefix) or (
+                ids is not None and row.native_id not in ids
+            ):
                 continue
             if row.native_id in rows:
                 # Never choose a writer based on directory iteration order.
@@ -195,10 +197,13 @@ def scan(provider=None, *, saved=False, prefix=""):
             rows[row.native_id] = row
         base = root / ("projects" if name == "claude" else "sessions")
         glob = "*/*.jsonl" if name == "claude" else "**/rollout-*.jsonl"
+        if UUID.fullmatch(prefix):
+            glob = f"*/{prefix}.jsonl" if name == "claude" else f"**/rollout-*{prefix}.jsonl"
         for path in base.glob(glob):
             sid = path.stem if name == "claude" else path.stem[-36:]
             if (
                 not sid.startswith(prefix)
+                or (ids is not None and sid not in ids)
                 or not UUID.fullmatch(sid)
                 or (not saved and sid not in rows)
             ):

@@ -23,6 +23,8 @@ button[aria-current=true] { background:#263c35; color:var(--mint) }
 button small { padding-left:19px }
 .line { gap:10px; white-space:nowrap; overflow:hidden; font-weight:550 }
 .line span { overflow:hidden; text-overflow:ellipsis }
+.line small { margin-left:auto; padding:0; color:var(--mint); flex:none }
+.line small.full { color:#f6cb83 }
 i { background:var(--muted); width:8px; height:8px; border-radius:50%; flex:none }
 .running { color:#f6cb83 } .completed { color:var(--mint) } .failed,.interrupted,.denied { color:#ff998b }
 i { background:currentColor }
@@ -30,6 +32,14 @@ article { overflow:auto; padding:0 clamp(20px,4vw,70px) 28px }
 #detail { position:sticky; top:0; background:var(--bg); padding:26px 0 20px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
 h1 { margin:0 0 7px; font-size:23px; letter-spacing:-.5px }
 #meta, #path { font:13px/1.7 var(--mono); color:var(--muted) }
+#context { display:flex; flex-wrap:wrap; gap:9px; align-items:center; font:13px/1.5 var(--mono); color:var(--mint) }
+#context:not(:empty) { margin-top:10px }
+#context progress { width:128px; height:7px; accent-color:currentColor; border:0; border-radius:4px; background:var(--line); overflow:hidden }
+#context progress::-webkit-progress-bar { background:var(--line) }
+#context progress::-webkit-progress-value { background:currentColor }
+#context progress::-moz-progress-bar { background:currentColor }
+#context.full { color:#f6cb83 }
+.compacted b { color:var(--mint) }
 #journal { max-width:1100px }
 .entry { display:grid; grid-template-columns:78px 105px 1fr; gap:8px; padding:13px 0; border-bottom:1px solid #222728; color:var(--muted); font:13px/1.65 var(--mono) }
 pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; color:#c7cfd2; font:inherit }
@@ -52,7 +62,7 @@ b { font-weight:500 } .entry time { font-size:12px }
 <main>
 <nav><section><strong id="count">Sessions</strong><label><input id="archived" type="checkbox"> Closed</label></section><div id="tree"></div></nav>
 <article>
-<div id="detail"><h1 id="title">Sessions</h1><div id="meta"></div><div id="path"></div></div>
+<div id="detail"><h1 id="title">Sessions</h1><div id="meta"></div><div id="path"></div><div id="context"></div></div>
 <div id="journal"></div>
 </article>
 </main>
@@ -61,6 +71,24 @@ const data=/*DATA*/null;
 const el=id=>document.getElementById(id);
 function node(tag,text,cls="") {
   const x=document.createElement(tag); x.className=cls; x.textContent=text; return x;
+}
+function showContext(usage) {
+  const box=el("context");
+  box.replaceChildren();
+  if(usage?.used_tokens==null) return;
+  const number=n=>n.toLocaleString("en-US");
+  const used=number(usage.used_tokens);
+  box.classList.toggle("full", usage.used_percent>=90);
+  if(usage.window_tokens) {
+    const meter=node("progress","");
+    meter.max=usage.window_tokens;
+    meter.value=usage.used_tokens;
+    meter.setAttribute("aria-label","Estimated tokens in context");
+    box.append(meter,node("span","Context ~"+used+" / "+number(usage.window_tokens)+" ("+usage.used_percent+"%)"));
+  } else {
+    box.append(node("span","Context ~"+used+" tokens"));
+  }
+  if(usage.observed_at) box.append(node("small","Observed "+new Date(usage.observed_at*1000).toLocaleString()));
 }
 let selected, generation=0, previous="";
 async function get(path) {
@@ -92,7 +120,10 @@ async function refresh() {
         btn.onclick=()=>{selected=row.id; refresh()};
         const line=node("div","","line");
         line.append(node("i","",row.status),node("span",row.name||row.id));
-        btn.append(line,node("small",[row.provider,row.backend,row.provider_state||row.status,row.turn??"native"].filter(v=>v!=null).join(" · ")));
+        const pct=row.context?.used_percent;
+        if(pct!=null) line.append(node("small",pct+"% ctx",pct>=90?"full":""));
+        const state=row.operation==="compact" && row.status==="running"?"compacting":row.provider_state||row.status;
+        btn.append(line,node("small",[row.provider,row.backend,state,row.turn??"native"].filter(v=>v!=null).join(" · ")));
         el("tree").append(btn);
         branch(row.id,depth+1);
       }
@@ -103,6 +134,7 @@ async function refresh() {
     el("title").textContent=current?.name||selected||"No open sessions";
     el("meta").textContent=current?[current.provider,current.backend,current.model,current.provider_state||current.status,current.turn==null?"native":"turn "+current.turn,current.pid?"PID "+current.pid:null,selected].filter(Boolean).join("  /  "):"Start one with agp new codex";
     el("path").textContent=current?.cwd||"";
+    showContext(current?.context);
     const journal=el("journal");
     journal.replaceChildren();
     for(const event of events) {

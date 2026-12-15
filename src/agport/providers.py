@@ -11,7 +11,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__
+from . import __version__, context
 from .common import MAX_FRAME, PortError, frame, home, select_backend
 
 
@@ -169,7 +169,7 @@ async def send_text(proc, prompt):
     proc.stdin.close()
 
 
-async def claude(proc, prompt, emit, streaming, structured=False):
+async def claude(proc, prompt, emit, streaming, structured=False, compact=False):
     if streaming:
         await write(
             proc,
@@ -182,22 +182,80 @@ async def claude(proc, prompt, emit, streaming, structured=False):
         )
     else:
         await send_text(proc, prompt)
+    measurement = model = native_id = message_id = None
+    confirmed = False
     while True:
         event = await receive(proc)
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             emit("native", event["session_id"])
+            native_id = event["session_id"]
+            model = event.get("model")
+        elif (
+            kind == "system"
+            and event.get("subtype") == "compact_boundary"
+            and not event.get("parent_tool_use_id")
+        ):
+            metadata = event.get("compact_metadata") or {}
+            manual = metadata.get("trigger") in (None, "manual")
+            confirmed |= manual
+            measurement = context.snapshot(metadata.get("post_tokens"), None, "compaction")
+            emit("context", measurement)
+            emit("compacted", "manual" if manual else "automatic")
         elif kind == "assistant":
+            if not event.get("parent_tool_use_id"):
+                message = event["message"]
+                model = message.get("model") or model
+                report = event.get("context_usage")
+                if (
+                    isinstance(report, dict)
+                    and context.count(report.get("total_tokens")) is not None
+                ):
+                    measurement = context.snapshot(
+                        report["total_tokens"], report.get("raw_max_tokens"), "claude_context"
+                    )
+                elif usage := context.claude(message.get("usage")):
+                    measurement = usage
+                    message_id = event.get("uuid")
+                if measurement:
+                    emit("context", measurement)
             for block in event["message"]["content"]:
                 if block["type"] == "text":
                     emit("message", block["text"])
                 elif block["type"] == "tool_use":
                     emit("tool", block["name"])
         elif kind == "result":
+            # The streamed assistant block can carry the initial output count.
+            # Prefer the finalized record for that exact message when available.
+            if measurement and not measurement["window_tokens"]:
+                if measurement["source"] == "claude_usage" and message_id:
+                    finalized = await asyncio.to_thread(
+                        context.lookup, "claude", native_id, message_id
+                    )
+                    measurement = finalized or measurement
+                # Only use modelUsage for the window. Its token totals can span
+                # several calls or turns and include subagents.
+                models = event.get("modelUsage")
+                if isinstance(models, dict):
+                    details = models.get(model)
+                    if not model and len(models) == 1:
+                        details = next(iter(models.values()))
+                    if isinstance(details, dict) and context.count(details.get("contextWindow")):
+                        measurement = context.snapshot(
+                            measurement["used_tokens"],
+                            details["contextWindow"],
+                            measurement["source"],
+                            at=measurement["observed_at"],
+                        )
+                emit("context", measurement)
             if event.get("is_error") or event.get("subtype") != "success":
                 raise PortError(event.get("result") or str(event.get("errors") or event["subtype"]))
             for denial in event.get("permission_denials", []):
                 emit("denied", denial.get("tool_name", "unknown"))
+            if compact:
+                if not confirmed:
+                    raise PortError(event.get("result") or "Claude did not confirm compaction")
+                return "Context compacted"
             if structured and "structured_output" in event:
                 answer = json.dumps(event["structured_output"], ensure_ascii=False, allow_nan=False)
                 emit("message", answer)
@@ -265,7 +323,9 @@ class Codex:
             msg = await self.read()
             if msg.get("id") != self.serial:
                 # A fast turn can produce events before the start response.
-                if method == "turn/start" and msg.get("method") in (
+                if method in ("turn/start", "thread/compact/start") and msg.get("method") in (
+                    "turn/started",
+                    "thread/tokenUsage/updated",
                     "item/completed",
                     "turn/completed",
                 ):
@@ -331,9 +391,50 @@ class Codex:
         self.emit = emit
         if self.thread is None:
             self.thread = await asyncio.wait_for(self.start(session), 60)
-        thread = self.thread
+        compact = session.get("operation") == "compact"
+        if compact:
+            try:
+                turn_id = await asyncio.wait_for(self.start_compact(), 60)
+            except asyncio.TimeoutError:
+                raise PortError(
+                    "No Codex compaction start event. Inspect before retrying."
+                ) from None
+        else:
+            turn_id = await self.start_turn(session, prompt)
+        try:
+            return await self.follow(self.thread, turn_id, compact=compact)
+        except asyncio.CancelledError:
+            with suppress(OSError, asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    write(
+                        self.proc,
+                        {
+                            "id": self.serial + 1,
+                            "method": "turn/interrupt",
+                            "params": {"threadId": self.thread, "turnId": turn_id},
+                        },
+                    ),
+                    0.5,
+                )
+            raise
+
+    async def start_compact(self):
+        # The RPC acknowledges dispatch with {}. The turn ID arrives via
+        # turn/started, which may have preceded the acknowledgement.
+        await self.request("thread/compact/start", {"threadId": self.thread})
+        while True:
+            msg = self.early.popleft() if self.early else await self.read()
+            params = msg.get("params", {})
+            if params.get("threadId") != self.thread:
+                continue
+            if msg.get("method") == "turn/started":
+                return params["turn"]["id"]
+            if msg.get("method") == "turn/completed":
+                raise PortError("Codex compaction ended without a matching start event")
+
+    async def start_turn(self, session, prompt):
         params = {
-            "threadId": thread,
+            "threadId": self.thread,
             "input": [{"type": "text", "text": prompt, "text_elements": []}],
         }
         if schema := session.get("output_schema"):
@@ -348,41 +449,38 @@ class Codex:
                 if not self.model:
                     raise PortError("Codex did not report the model needed to restore effort")
                 defaults = {"model": self.model, "effort": self.default_effort}
-                emit("effort_default", json.dumps(defaults))
+                self.emit("effort_default", json.dumps(defaults))
             params["effort"] = override
         elif self.overridden:
             params["effort"] = self.default_effort
         self.overridden = bool(override)
         result = await self.request("turn/start", params)
-        turn_id = result["turn"]["id"]
-        try:
-            return await self.follow(thread, turn_id)
-        except asyncio.CancelledError:
-            with suppress(OSError, asyncio.TimeoutError):
-                await asyncio.wait_for(
-                    write(
-                        self.proc,
-                        {
-                            "id": self.serial + 1,
-                            "method": "turn/interrupt",
-                            "params": {"threadId": thread, "turnId": turn_id},
-                        },
-                    ),
-                    0.5,
-                )
-            raise
+        return result["turn"]["id"]
 
-    async def follow(self, thread, turn_id):
+    async def follow(self, thread, turn_id, *, compact=False):
         answer = ""
+        confirmed = measured = False
         while True:
             msg = self.early.popleft() if self.early else await self.read()
             params = msg.get("params", {})
             if params.get("threadId") != thread:
                 continue
+            if (
+                msg.get("method") == "thread/tokenUsage/updated"
+                and params.get("turnId") == turn_id
+                and (usage := context.codex(params.get("tokenUsage")))
+            ):
+                self.emit("context", usage)
+                measured = True
             if msg["method"] == "item/completed" and params.get("turnId") == turn_id:
                 item = params["item"]
                 kind = item["type"]
-                if kind == "agentMessage":
+                if kind == "contextCompaction":
+                    confirmed = True
+                    if not measured:
+                        self.emit("context", context.snapshot(None, None, "compaction"))
+                    self.emit("compacted", "manual" if compact else "automatic")
+                elif kind == "agentMessage":
                     answer = item["text"]
                     self.emit("message", answer)
                 elif kind in (
@@ -398,6 +496,10 @@ class Codex:
                 turn = params["turn"]
                 if turn["status"] != "completed":
                     raise PortError((turn.get("error") or {}).get("message") or turn["status"])
+                if compact:
+                    if not confirmed:
+                        raise PortError("Codex did not confirm compaction")
+                    return "Context compacted"
                 return answer
 
 
@@ -442,6 +544,12 @@ class Worker:
     def reusable(self, session):
         if self.pid is None:
             return False
+        if (
+            session.get("operation") == "compact"
+            and session.get("output_schema")
+            and session["provider"] == "claude"
+        ):
+            return False
         # When Codex has no explicit default, resume to let the provider choose
         # again. Guessing a level from model/list can change the model's behavior.
         if self.codex and self.codex.overridden and self.codex.default_effort is None:
@@ -459,6 +567,13 @@ class Worker:
         return None
 
     async def start(self, session, prompt):
+        if session.get("operation") == "compact":
+            # Codex exec has no compaction command. Resume the same thread
+            # through a one-off app server. Never submit /compact as user text.
+            session = session.copy()
+            session.pop("output_schema", None)
+            if session["provider"] == "codex":
+                session["backend"] = "protocol"
         self.effort = session.get("turn_effort", session.get("effort"))
         schema_path = None
         if session["provider"] == "codex" and session["backend"] != "protocol":
@@ -507,6 +622,7 @@ class Worker:
                     emit,
                     session["backend"] == "protocol",
                     structured=bool(session.get("output_schema")),
+                    compact=session.get("operation") == "compact",
                 )
             return await codex_exec(self.proc, prompt, emit)
         except (PortError, BrokenPipeError, ConnectionResetError) as e:

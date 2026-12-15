@@ -11,7 +11,7 @@ import secrets
 import signal
 from pathlib import Path
 
-from . import __version__, claude_live, native, native_wait, providers, transport, upgrade
+from . import __version__, claude_live, context, native, native_wait, providers, transport, upgrade
 from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
 from .options import check_effort, validate_answer, validate_options
@@ -129,8 +129,12 @@ class Port:
 
     async def run_turn(self, session, number, prompt):
         sid = session["id"]
+        compact = session["operation"] == "compact"
 
         def emit(kind, text):
+            if kind == "context":
+                self.store.measure(sid, number, text)
+                return
             self.record(sid, number, kind, text)
 
         if session["provider"] == "echo":
@@ -158,9 +162,23 @@ class Port:
             answer = await worker.run(session, prompt, emit)
             if not isinstance(answer, str) or len(answer) > 500000:
                 raise PortError("Invalid or oversized provider answer")
-            if schema := session.get("output_schema"):
+            if not compact and (schema := session.get("output_schema")):
                 await asyncio.to_thread(validate_answer, schema, answer)
-            keep = session["backend"] != "exec" and worker.pid is not None
+            # PTYs have no usage events. Codex exec reports cumulative usage,
+            # so use the latest token_count in the provider's own transcript.
+            if session["backend"] == "pty" or (
+                session["backend"] == "exec" and session["provider"] == "codex" and not compact
+            ):
+                native_id = self.store.get(sid)["native_id"]
+                if usage := await asyncio.to_thread(context.lookup, session["provider"], native_id):
+                    emit("context", usage)
+            keep = (
+                session["backend"] != "exec"
+                and worker.pid is not None
+                and not (
+                    compact and session["provider"] == "claude" and session.get("output_schema")
+                )
+            )
             return answer
         finally:
             if not keep:
@@ -197,8 +215,24 @@ class Port:
         if len(self.tasks) + self.reserved >= self.jobs:
             raise PortError("Concurrent turn limit reached")
 
-    def send(self, session, prompt, *, source=None, effort=None):
+    def compact(self, session, instructions=None):
+        if session["provider"] == "echo" or session["backend"] == "pty":
+            raise PortError(
+                "Compaction requires a managed Codex or Claude exec or protocol session"
+            )
+        if not session["native_id"]:
+            raise PortError("No conversation to compact. Complete a turn first.")
+        prompt = "/compact"
+        if instructions is not None:
+            if session["provider"] != "claude":
+                raise PortError("Compaction instructions are supported only by Claude")
+            check_prompt(instructions)
+            prompt += " " + instructions
+        return self.send(session, prompt, operation="compact")
+
+    def send(self, session, prompt, *, source=None, effort=None, operation="send"):
         check_prompt(prompt, session["backend"])
+        session = {**session, "operation": operation}
         if effort is not None:
             if session["backend"] == "pty" or session["provider"] == "echo":
                 raise PortError("Per-turn effort requires an exec or protocol coding session")
@@ -220,7 +254,9 @@ class Port:
             item = source or native.resolve(session["provider"] + ":" + session["native_id"])
             if item.status != "saved" or item.cwd != session["cwd"]:
                 raise PortError("Native session is open, unverifiable or has changed workspace")
-        self.store.start(sid, number, prompt, effort=effort or session.get("effort"))
+        self.store.start(
+            sid, number, prompt, effort=effort or session.get("effort"), operation=operation
+        )
         task = asyncio.create_task(self.drive(session, number, prompt))
         self.tasks[sid] = task
 
@@ -371,6 +407,10 @@ class Port:
         )
 
     async def external(self, op, args):
+        if op == "context":
+            item = await asyncio.to_thread(native.resolve, args["session"])
+            usage = await asyncio.to_thread(context.transcript, item)
+            return context.report(item.ref, usage)
         if op == "native_wait":
             return await native_wait.wait(**args)
         if op == "discover":
@@ -378,7 +418,19 @@ class Port:
                 native.scan, args.get("provider"), saved=args.get("all", False)
             )
             owners = self.owners()
-            return [r.summary() for r in rows if r.ref not in owners]
+
+            def summaries():
+                result = []
+                for item in rows:
+                    if item.ref in owners:
+                        continue
+                    record = item.summary()
+                    if item.status == "open" and (usage := context.transcript(item)):
+                        record["context"] = usage
+                    result.append(record)
+                return result
+
+            return await asyncio.to_thread(summaries)
         if op == "inspect":
             item = await asyncio.to_thread(native.resolve, args["session"])
             return await asyncio.to_thread(
@@ -450,7 +502,7 @@ class Port:
             if self.provider_check is None or self.provider_check.done():
                 self.provider_check = asyncio.create_task(check_providers())
             return await self.provider_check
-        if op in (
+        if (op == "context" and ":" in args["session"]) or op in (
             "discover",
             "inspect",
             "adopt",
@@ -509,18 +561,28 @@ class Port:
                 visible = descendants(rows, scope) - {scope}
                 rows = [r for r in rows if r["id"] in visible]
                 args["managed"] = True
-            if op == "overview":
-                return await overview(self.store, rows, **args)
             if op == "search":
                 return await asyncio.to_thread(search, self.root / "port.db", rows, **args)
+            await context.fill_missing(rows)
+            if op == "overview":
+                return await overview(self.store, rows, **args)
             return [self.describe(row) for row in rows]
 
         row = self.store.get(args["session"])
         sid = row["id"]
         if parent and sid not in descendants(self.store.sessions(True), scope) - {scope}:
             raise PortError("Only child sessions and their descendants are accessible")
-        if op == "show":
+        if op in ("show", "context"):
+            if "context" not in row and row["native_id"] and not row["closed"]:
+                usage = await asyncio.to_thread(context.lookup, row["provider"], row["native_id"])
+                row = self.store.get(sid)
+                if usage and "context" not in row:
+                    row["context"] = usage
+            if op == "context":
+                return context.report(sid, row.get("context"))
             return self.describe(row)
+        if op == "compact":
+            return self.compact(row, args.get("instructions"))
         if op == "terminal":
             if parent:
                 raise PortError("Only the operator can attach interactively")
@@ -537,7 +599,11 @@ class Port:
 
             def query():
                 turn = self.store.turn(sid, number)
-                if row.get("output_schema") and turn["status"] == "completed":
+                if (
+                    row.get("output_schema")
+                    and turn["status"] == "completed"
+                    and turn.get("operation") != "compact"
+                ):
                     turn["output"] = json.loads(turn["answer"])
                 return turn, turn["status"] != "running"
 

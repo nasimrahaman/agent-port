@@ -10,6 +10,7 @@ from pathlib import Path
 from . import __version__
 from .client import Client, NativeWaitTimeout, Session
 from .common import BACKENDS, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
+from .context import describe as describe_context
 from .options import SCHEMA_BYTES
 from .prime import SKILL_DIR, TOPICS, guide
 from .skill import SKILL_PROVIDERS, manage
@@ -81,13 +82,16 @@ def parser():
         action="store_true",
         help="paste into an idle external Claude tmux pane and press Enter",
     )
+    command("context", "read last observed context tokens for a managed or native session", True)
+    compact = command("compact", "compact a managed exec or protocol session as a new turn", True)
+    compact.add_argument("--instructions", help="what to preserve in the summary (Claude only)")
     wait = command("wait", "wait for a turn and print its answer", True)
     target = wait.add_mutually_exclusive_group()
     target.add_argument("--turn", type=int, help="managed turn number (default current or latest)")
     target.add_argument("--turn-id", help="pin a specific native Codex turn")
     target.add_argument("--next", action="store_true", help="wait for a new native completion")
     wait.add_argument("--after", type=int, help="wait from a native transcript byte cursor")
-    for p in (new, send, wait):
+    for p in (new, send, compact, wait):
         if p != wait:
             p.add_argument(
                 "-w", "--wait", action="store_true", help="wait for the reply and print it"
@@ -202,6 +206,8 @@ def output(result, as_json):
         width = max([12, *map(len, result)])
         for key, value in result.items():
             if value is not None:
+                if key == "context" and isinstance(value, dict):
+                    value = describe_context(value)
                 print(f"{key:{width}} {value}")
     else:
         print(result)
@@ -280,6 +286,8 @@ def print_overview(page, as_json):
         )
         if row.get("prompt"):
             print(f"    prompt  {row['prompt']}")
+        if row.get("context"):
+            print(f"    context {describe_context(row['context'])}")
         if progress := row.get("report"):
             print(f"    reported {progress['state']}  {progress['summary']}")
         if latest := row.get("latest"):
@@ -411,10 +419,19 @@ def execute(a):
         if a.tree:
             raise PortError("Native interrupts target a single turn")
         return output(client.native_interrupt(a.session), a.json)
-    if op in ("new", "send", "wait"):
+    if op == "context":
+        usage = client.context(a.session)
+        return output(usage if a.json else describe_context(usage), a.json)
+    if op in ("new", "send", "compact", "wait"):
         if a.timeout is not None and (not math.isfinite(a.timeout) or a.timeout < 0):
             raise PortError("Timeout must be finite and nonnegative")
-        if op != "wait":
+        if op == "compact":
+            result = client.compact(
+                a.session, instructions=a.instructions, wait=a.wait, timeout=a.timeout
+            )
+            if not a.wait:
+                return output(result if a.json else f"{result['id']} turn {result['turn']}", a.json)
+        elif op != "wait":
             prompt = sys.stdin.read() if a.prompt == "-" else a.prompt
             if op == "new":
                 if a.wait and not prompt:

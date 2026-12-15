@@ -12,7 +12,9 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | --- | --- |
 | `new`, `send` without `--wait` and `show`, `adopt`, `interrupt`, `close` | Session object. Save `id` and `turn` on dispatch. |
 | `ls` | Array of managed sessions followed by native records for operators. Use `--managed` for managed records only. Add `--all` to include closed managed sessions. |
-| `wait`, `new --wait`, `send --wait` | Turn object. Save `session` and `turn`. |
+| `wait`, `new --wait`, `send --wait`, `compact --wait` | Turn object. Save `session` and `turn`. |
+| `compact` | Session object. Wait for the returned turn with `operation="compact"`. |
+| `context` | Session ID and latest occupancy estimate. See the fields below. |
 | `logs`, MCP `events` | Array of events, oldest first within the page. |
 | `attach`, `inspect --follow` | One JSON event per line. |
 | `diff` | String with short Git status and tracked diff against HEAD. Truncated after 250,000 characters. |
@@ -51,6 +53,14 @@ Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wa
 ```
 
 Event kinds include `created`, `adopted`, `prompt`, `native`, `effort_default` (Codex resume settings), `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
+
+## Context usage
+
+`context` returns `session`, `used_tokens`, `window_tokens`, `remaining_tokens`, `used_percent`, `estimated`, `observed_at` (Unix seconds), `source` and an optional managed `turn`. Missing counts are null. Managed records and overview rows can include this reading under `context` without the session ID. Check whether it predates the latest turn.
+
+`codex_usage` uses the latest request. `claude_usage` includes cached input and output from the main assistant response, with the model's full window when known. `claude_context` uses a structured /context report and its effective window. `compaction` uses the post-compaction count when available. The provider can compact before the full window fills. These values do not measure total spend.
+
+Backend capabilities include `context`, `compact` and `compact_instructions`. A confirmed summary emits a `compacted` event. A successful manual compaction turn has `operation="compact"` and a plain-text answer even on sessions configured for structured output.
 
 ## Overview and progress
 

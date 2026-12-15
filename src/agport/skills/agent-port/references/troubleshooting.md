@@ -19,6 +19,8 @@ For a quiet PTY turn, ask the operator to inspect `agp attach ID -i`. The provid
 | Claude PTY pauses after `--add-dir` | A new directory can trigger a trust prompt. The operator can inspect it with `agp attach ID -i` and decide whether to grant access. |
 | Provider rejected resume | Check native history and provider configuration. Preserve existing work. If the history is unavailable, create a new conversation with a concise verified handoff. |
 | Maximum runtime exceeded | This turn ended as `interrupted`. Inspect partial changes and any running children. A longer wait timeout cannot extend the worker's limit. |
+| Context unknown | The provider may have no recent usage record or the transcript tail may omit it. Read again after the next normal reply. |
+| Compaction unconfirmed | Check that the session has enough history and inspect the pinned turn and recent events before retrying. Codex requires a completed compaction item and Claude a compaction boundary. |
 | Unsupported effort or schema | Check `providers` and the selected model. Choose a supported effort or a simpler object schema. Invalid JSON or a schema mismatch fails the turn. |
 | Unexpectedly empty diff | Check the worker's `cwd`, untracked files, committed changes and baseline. A fresh worktree excludes the caller's dirty files. |
 | Limit reached | Check `agp status --json`. Wait for jobs to finish, reuse a worker, or close finished children. Excess requests are rejected immediately. Defaults allow 3 delegation levels, 8 open children per parent and 16 concurrent turns, including supervisors. These limits leave total spend uncapped. |
