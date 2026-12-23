@@ -24,7 +24,7 @@ agp close "$id"
 | CLI | MCP equivalent | Use |
 | --- | --- | --- |
 | `agp providers --json` | `providers()` | Check defaults, installed CLIs and backend capabilities. |
-| `agp providers --check --json` | `providers(check=true)` | Check versions and login in the daemon environment without sending prompts. Choose a provider with `ready=true`. |
+| `agp providers --check --json` | `providers(check=true)` | Check versions and default login or key presence without sending prompts. Choose a provider with `ready=true`. |
 | `agp ls --managed --json` | `list()` | Find open managed sessions, including finished turns. |
 | `agp overview --managed --json` | `overview()` | Check counts and recent activity. Prioritize sessions needing attention. |
 | `agp report blocked "Need test data"` | `report(state="blocked", summary="Need test data")` | Record progress from inside your running managed turn. |
@@ -71,6 +71,9 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--max-runtime 600` | `max_runtime=600` | Positive seconds until AGP interrupts each turn, including provider startup. |
 | `--max-children 0` | `max_children=0` | Maximum open direct AGP children. Zero makes a leaf. Closing a child frees a slot. |
 | `--add-dir /path` | `add_dirs=["/path"]` | Request additional workspace directories from the provider. Repeat the flag for multiple paths. Prefer absolute paths. |
+| `--endpoint team` | `endpoint="team"` | Select a named provider profile in the private `$AGP_HOME/config.toml`. Same-provider children inherit their parent's selection. |
+| `--allow-endpoint codex:reviews` | `allow_endpoints=["codex:reviews"]` | Grant children an alternative profile. Repeat to grant more. Omit the prefix for the same provider. Children can pass along a subset. |
+| `--base-url https://gateway.example/v1 --api-key-env MY_KEY` | `base_url="https://gateway.example/v1", api_key_env="MY_KEY"` | Operator only. Use a daemon variable name or `--api-key-file PATH` (`api_key_file`) instead of a named profile. Never paste a key value. |
 
 Use Codex or Claude for provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
 

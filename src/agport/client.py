@@ -64,6 +64,11 @@ class Client:
         max_runtime=None,
         max_children=None,
         add_dirs=None,
+        endpoint=None,
+        base_url=None,
+        api_key_env=None,
+        api_key_file=None,
+        allow_endpoints=None,
     ):
         if cwd is not None or not self.parent:
             cwd = str(Path(cwd or ".").expanduser().resolve())
@@ -73,7 +78,16 @@ class Client:
             ):
                 raise PortError("add_dirs must be a list of directory paths")
             add_dirs = [str(Path(d).expanduser().resolve()) for d in add_dirs]
+        if api_key_file is not None:
+            if not isinstance(api_key_file, (str, os.PathLike)) or not api_key_file:
+                raise PortError("Expected an API key file path")
+            api_key_file = str(Path(api_key_file).expanduser().absolute())
         options = {
+            "endpoint": endpoint,
+            "base_url": base_url,
+            "api_key_env": api_key_env,
+            "api_key_file": api_key_file,
+            "allow_endpoints": allow_endpoints,
             "effort": effort,
             "instructions": instructions,
             "output_schema": output_schema,

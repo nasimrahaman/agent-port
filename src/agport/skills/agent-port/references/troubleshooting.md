@@ -14,6 +14,7 @@ For a quiet PTY turn, ask the operator to inspect `agp attach ID -i`. The provid
 | Symptom | Action |
 | --- | --- |
 | Missing executable or directory | Verify the session's actual `cwd`, provider installation and daemon startup PATH. Run `agp providers --check --json` and inspect `reason`. |
+| Gateway unavailable | For `missing_api_key`, check daemon startup variable names, key files and any `header_env` references. For `invalid_endpoint`, check TOML syntax and private file ownership and mode (0600). Profiles and files reload on the next turn. Keep secrets out of commands. |
 | Provider unavailable | For `signed_out`, ask the operator to sign in through the provider CLI and recheck. For unknown status or a timeout, check the CLI version and status command in the daemon environment. Keep credentials out of prompts and logs. Readiness does not test inference, quota or model access. |
 | Tool denied | Read recent `denied` events. Use permitted tools or report the blocked action. Headless provider permissions may differ from the interactive client. |
 | Claude PTY pauses after `--add-dir` | A new directory can trigger a trust prompt. The operator can inspect it with `agp attach ID -i` and decide whether to grant access. |

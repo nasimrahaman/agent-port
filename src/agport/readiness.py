@@ -7,11 +7,16 @@ import re
 import signal
 from contextlib import suppress
 
-from .common import capabilities
+from .common import PortError, capabilities
+from .endpoints import Endpoints
 
 TIMEOUT = 5
 MAX_OUTPUT = 16384
-STATUS_ARGS = {"codex": ("login", "status"), "claude": ("auth", "status", "--json")}
+STATUS_ARGS = {
+    "codex": ("login", "status"),
+    "claude": ("auth", "status", "--json"),
+    "agy": ("login", "--status"),
+}
 VERSION = re.compile(
     r"(?:codex(?:-cli)? |claude(?: code)? )?v?"
     r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)[.0-9]*)?)"
@@ -29,13 +34,14 @@ async def _read(proc):
     return await proc.wait(), data.decode("utf-8")
 
 
-async def _probe(provider, *args):
+async def _probe(provider, *args, env):
     """Return (exit code, output), (None, "") on failure, or None on timeout."""
     # Codex writes login status to stderr. Keep warnings separate from Claude JSON.
     try:
         proc = await asyncio.create_subprocess_exec(
             provider,
             *args,
+            env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT if provider == "codex" else asyncio.subprocess.DEVNULL,
@@ -66,6 +72,8 @@ def _version(code, output):
 
 
 def _authenticated(provider, code, output):
+    if provider == "agy":
+        return code == 0 if code in (0, 1) else None
     if provider == "claude":
         try:
             data = json.loads(output)
@@ -84,31 +92,55 @@ def _authenticated(provider, code, output):
     return None
 
 
-async def _check(provider, info):
+async def _check(provider, info, endpoints, config):
     version = authenticated = reason = None
+    info.update(auth_mode="unknown", endpoint=None)
     if not info["installed"]:
         reason = "missing_cli"
     elif provider != "echo":
-        version_result, auth_result = await asyncio.gather(
-            _probe(provider, "--version"),
-            _probe(provider, *STATUS_ARGS[provider]),
-        )
+        if config is None:
+            info.update(version=None, authenticated=None, ready=False, reason="invalid_endpoint")
+            return
+        try:
+            endpoint = endpoints.for_session({"provider": provider}, config)
+        except PortError:
+            info.update(version=None, authenticated=None, ready=False, reason="invalid_endpoint")
+            return
+        info.update(auth_mode=endpoint.auth_mode, endpoint=endpoint.hostname)
+        version_probe = _probe(provider, "--version", env=endpoints.environment())
+        if endpoint.auth_mode == "api_key":
+            # Check presence locally. Do not send the key to a probe or claim it was verified.
+            version_result = await version_probe
+            auth_result = None
+        else:
+            version_result, auth_result = await asyncio.gather(
+                version_probe, _probe(provider, *STATUS_ARGS[provider], env=endpoint.env)
+            )
         if version_result is not None:
             version = _version(*version_result)
         if auth_result is not None:
             authenticated = _authenticated(provider, *auth_result)
-        if authenticated is False:
+        if endpoint.missing:
+            reason = "missing_api_key"
+        elif authenticated is False:
             reason = "signed_out"
-        elif version_result is None or auth_result is None:
+        elif version_result is None or (auth_result is None and endpoint.auth_mode != "api_key"):
             reason = "timeout"
-        elif authenticated is None:
+        elif authenticated is None and endpoint.auth_mode != "api_key":
             reason = "auth_unknown"
         elif version is None:
             reason = "version_unknown"
     info.update(version=version, authenticated=authenticated, ready=reason is None, reason=reason)
 
 
-async def check_providers():
+async def check_providers(endpoints=None):
+    endpoints = endpoints or Endpoints()
+    try:
+        config = endpoints.read()
+    except PortError:
+        config = None
     rows = capabilities()
-    await asyncio.gather(*(_check(provider, info) for provider, info in rows.items()))
+    await asyncio.gather(
+        *(_check(provider, info, endpoints, config) for provider, info in rows.items())
+    )
     return rows

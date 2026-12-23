@@ -13,19 +13,22 @@ from pathlib import Path
 
 from . import __version__, context
 from .common import MAX_FRAME, PortError, frame, home, select_backend
+from .endpoints import Endpoints
 
 
-@dataclass
+@dataclass(repr=False)
 class Launch:
     argv: list[str]
     cwd: str
     env: dict[str, str]
 
 
-def launch(session, *, schema_path=None):
+def launch(session, *, schema_path=None, endpoint=None):
     sid = session["id"]
     backend = select_backend(session["provider"], session.get("backend"))
-    env = dict(os.environ, AGP_HOME=str(home()), AGP_PARENT=sid)
+    endpoint = endpoint or Endpoints().for_session(session)
+    endpoint.require_key()
+    env = dict(endpoint.env, AGP_HOME=str(home()), AGP_PARENT=sid)
     server = {
         "command": sys.executable,
         "args": ["-m", "agport.mcp", "--home", str(home()), "--parent", sid],
@@ -44,7 +47,7 @@ def launch(session, *, schema_path=None):
         if not Path(folder).is_dir() or str(Path(folder).resolve()) != folder:
             raise PortError(f"Extra directory changed or unavailable: {folder}")
     if session["provider"] == "claude":
-        argv = ["claude"]
+        argv = ["claude", *endpoint.args]
         if backend == "exec":
             argv.append("-p")
         if backend == "protocol":
@@ -82,9 +85,9 @@ def launch(session, *, schema_path=None):
             + "}"
         )
         if backend == "protocol":
-            argv = ["codex", "app-server", "-c", config]
+            argv = ["codex", "app-server", "-c", config, *endpoint.args]
         else:
-            argv = ["codex", "-c", config]
+            argv = ["codex", "-c", config, *endpoint.args]
             if instructions:
                 argv.extend(
                     ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
@@ -508,11 +511,13 @@ def append_instructions(config, text):
     return (previous + "\n\n" if previous else "") + text
 
 
-async def codex_instructions(session):
+async def codex_instructions(session, endpoint):
     """CLI and PTY launches also need the effective Codex configuration."""
     proc = await asyncio.create_subprocess_exec(
         "codex",
         "app-server",
+        *endpoint.args,
+        env=endpoint.env,
         cwd=session["cwd"],
         start_new_session=True,
         stdin=asyncio.subprocess.PIPE,
@@ -532,7 +537,8 @@ async def codex_instructions(session):
 class Worker:
     """A session's live process. The journal owns the durable resume ID."""
 
-    def __init__(self):
+    def __init__(self, endpoint):
+        self.endpoint = endpoint
         self.proc = None
         self.stderr = None
         self.tail = bytearray()
@@ -541,8 +547,8 @@ class Worker:
         self.effort = None
         self.schema_dir = None
 
-    def reusable(self, session):
-        if self.pid is None:
+    def reusable(self, session, endpoint):
+        if self.pid is None or endpoint != self.endpoint:
             return False
         if (
             session.get("operation") == "compact"
@@ -578,13 +584,13 @@ class Worker:
         schema_path = None
         if session["provider"] == "codex" and session["backend"] != "protocol":
             if session.get("instructions"):
-                merged = await asyncio.wait_for(codex_instructions(session), 15)
+                merged = await asyncio.wait_for(codex_instructions(session, self.endpoint), 15)
                 session = {**session, "instructions": merged}
             if schema := session.get("output_schema"):
                 self.schema_dir = tempfile.TemporaryDirectory(dir=home(), prefix="schema-")
                 schema_path = Path(self.schema_dir.name) / "schema.json"
                 schema_path.write_text(json.dumps(schema), encoding="utf-8")
-        spec = launch(session, schema_path=schema_path)
+        spec = launch(session, schema_path=schema_path, endpoint=self.endpoint)
         if session["backend"] == "pty":
             from .terminal import Terminal
 

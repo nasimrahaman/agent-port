@@ -18,7 +18,7 @@ SESSION = {"type": "string", "description": "Session ID or name"}
 BACKEND = {**TEXT, "enum": list(BACKENDS), "description": "See providers for supported modes"}
 TOOLS = {
     "providers": (
-        "List providers and backends. Set check=true to check CLI versions and login without inference.",
+        "List providers and backends. Set check=true to check CLI versions and login or key presence without inference.",
         [],
         {"check": BOOL},
     ),
@@ -36,6 +36,15 @@ TOOLS = {
             "prompt": TEXT,
             "name": TEXT,
             "model": TEXT,
+            "endpoint": {
+                **TEXT,
+                "description": "Named provider profile. Children inherit or use a granted profile.",
+            },
+            "allow_endpoints": {
+                "type": "array",
+                "items": TEXT,
+                "description": "Grant children [provider:]name profiles.",
+            },
             "effort": {**TEXT, "description": "Default effort. See providers for backend support."},
             "instructions": {
                 **TEXT,
@@ -229,6 +238,15 @@ def catalog(client, *, native=False):
             fields = {
                 **fields,
                 "cwd": {"type": "string", "description": "Absolute project directory"},
+                "base_url": {
+                    **TEXT,
+                    "description": "API base URL without credentials. Supply a key reference.",
+                },
+                "api_key_env": {
+                    **TEXT,
+                    "description": "Daemon environment variable name, never a key value.",
+                },
+                "api_key_file": {**TEXT, "description": "Path to a private API key file."},
             }
         result.append(
             {
