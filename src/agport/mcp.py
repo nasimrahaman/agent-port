@@ -10,6 +10,7 @@ from .adapters import ADAPTERS, BACKENDS
 from .client import Client
 from .common import LONG_POLL, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
 from .prime import TOPICS, guide
+from .session_skills import MODES as SKILL_MODES
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TEXT = {"type": "string"}
@@ -20,6 +21,11 @@ SKILLS = {
     "type": "array",
     "items": TEXT,
     "description": "Session skill directories or SKILL.md paths.",
+}
+SKILL_MODE = {
+    **TEXT,
+    "enum": list(SKILL_MODES),
+    "description": "Use native discovery (default) or the AGP MCP reader for assigned skills.",
 }
 BACKEND = {**TEXT, "enum": list(BACKENDS), "description": "See providers for supported modes"}
 TOOLS = {
@@ -199,7 +205,13 @@ NATIVE_TOOLS = {
     "adopt": (
         "Register a saved conversation. Use the returned managed id for send and wait.",
         ["session"],
-        {"session": SESSION, "name": TEXT, "backend": BACKEND, "skills": SKILLS},
+        {
+            "session": SESSION,
+            "name": TEXT,
+            "backend": BACKEND,
+            "skills": SKILLS,
+            "skill_mode": SKILL_MODE,
+        },
     ),
     "native_send": (
         "Post to an open Claude inbox or start/steer a live Codex turn. Never adopt.",
@@ -214,9 +226,9 @@ NATIVE_TOOLS = {
 }
 
 
-def catalog(client, *, native=False, skill_names=()):
+def catalog(client, *, native=False, skill_names=(), skill_mode="mcp"):
     tools = {**TOOLS, **NATIVE_TOOLS} if native and not client.parent else TOOLS
-    if client.parent and skill_names:
+    if client.parent and skill_names and skill_mode == "mcp":
         tools = {
             **tools,
             "read_skill": (
@@ -235,7 +247,7 @@ def catalog(client, *, native=False, skill_names=()):
                 fields["skills"] = {
                     "type": "array",
                     "items": {**TEXT, "enum": list(skill_names)},
-                    "description": "Pass selected session skills by name. Omit for none.",
+                    "description": "Pass selected skills by their original name. Omit for none.",
                 }
         if name == "overview" and native and not client.parent:
             description += " Includes open native sessions."
@@ -262,6 +274,7 @@ def catalog(client, *, native=False, skill_names=()):
             fields = {
                 **fields,
                 "cwd": {"type": "string", "description": "Absolute project directory"},
+                "skill_mode": SKILL_MODE,
                 "base_url": {
                     **TEXT,
                     "description": "API base URL without credentials. Supply a key reference.",
@@ -296,11 +309,11 @@ def catalog(client, *, native=False, skill_names=()):
     return result
 
 
-def invoke(client, name, args, *, native=False, skill_names=()):
+def invoke(client, name, args, *, native=False, **skills):
     schema = next(
         (
             tool["inputSchema"]
-            for tool in catalog(client, native=native, skill_names=skill_names)
+            for tool in catalog(client, native=native, **skills)
             if tool["name"] == name
         ),
         None,
@@ -331,6 +344,7 @@ def invoke(client, name, args, *, native=False, skill_names=()):
             name=args.get("name"),
             backend=args.get("backend"),
             skills=args.get("skills"),
+            skill_mode=args.get("skill_mode"),
         )
     if name == "context":
         if ":" in args["session"] and (not native or client.parent):
@@ -366,7 +380,7 @@ def invoke(client, name, args, *, native=False, skill_names=()):
     return client.call(name, **args)
 
 
-def handle(client, request, *, native=False, skill_names=()):
+def handle(client, request, *, native=False, **skills):
     method = request.get("method")
     params = request.get("params") or {}
     reply = {"jsonrpc": "2.0", "id": request.get("id")}
@@ -380,7 +394,7 @@ def handle(client, request, *, native=False, skill_names=()):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": catalog(client, native=native, skill_names=skill_names)}
+        result = {"tools": catalog(client, native=native, **skills)}
     elif method == "tools/call":
         try:
             value = invoke(
@@ -388,7 +402,7 @@ def handle(client, request, *, native=False, skill_names=()):
                 params.get("name"),
                 params.get("arguments", {}),
                 native=native,
-                skill_names=skill_names,
+                **skills,
             )
             text = (
                 value
@@ -403,7 +417,7 @@ def handle(client, request, *, native=False, skill_names=()):
     return {**reply, "result": result}
 
 
-def serve(client, *, native=False, skill_names=()):
+def serve(client, *, native=False, skill_names=(), skill_mode="mcp"):
     for line in sys.stdin.buffer:
         try:
             msg = json.loads(line)
@@ -416,7 +430,9 @@ def serve(client, *, native=False, skill_names=()):
             elif "id" not in msg:
                 continue
             else:
-                reply = handle(client, msg, native=native, skill_names=skill_names)
+                reply = handle(
+                    client, msg, native=native, skill_names=skill_names, skill_mode=skill_mode
+                )
         except ValueError:
             reply = {
                 "jsonrpc": "2.0",
@@ -431,7 +447,8 @@ if __name__ == "__main__":
     parser.add_argument("--home", required=True)
     parser.add_argument("--parent", required=True)
     parser.add_argument("--skill", action="append", default=[])
+    parser.add_argument("--skill-mode", choices=SKILL_MODES, default="mcp")
     args = parser.parse_args()
     os.environ["AGP_HOME"] = args.home
     os.environ["AGP_PARENT"] = args.parent
-    serve(Client(), skill_names=args.skill)
+    serve(Client(), skill_names=args.skill, skill_mode=args.skill_mode)

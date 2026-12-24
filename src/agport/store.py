@@ -101,7 +101,11 @@ class Store:
         options = self.db.execute(
             "SELECT settings FROM session_options WHERE session=?", (row["id"],)
         ).fetchone()
-        return {**decode(row), **json.loads(options[0])} if options else decode(row)
+        settings = json.loads(options[0]) if options else {}
+        if settings.get("skills"):
+            # Older assignments granted access to the text reader only.
+            settings.setdefault("skill_mode", "mcp")
+        return {**decode(row), **settings}
 
     def sessions(self, include_closed=False):
         sql = (

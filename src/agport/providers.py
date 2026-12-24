@@ -11,7 +11,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, context
+from . import __version__, context, session_skills
 from .adapters import ADAPTERS
 from .common import MAX_FRAME, PortError, frame, home, select_backend
 from .endpoints import Endpoints
@@ -23,6 +23,7 @@ class Launch:
     cwd: str
     env: dict[str, str]
     workspace: tempfile.TemporaryDirectory | None = None
+    codex_server: list[str] | None = None
 
 
 def launch(session, *, schema_path=None, endpoint=None, prompt=None):
@@ -32,6 +33,8 @@ def launch(session, *, schema_path=None, endpoint=None, prompt=None):
     endpoint.require_key()
     env = dict(endpoint.env, AGP_HOME=str(home()), AGP_PARENT=sid)
     args = ["-m", "agport.mcp", "--home", str(home())]
+    if session_skills.native(session):
+        args.extend(("--skill-mode", "native"))
     for skill in session.get("skills", []):
         args.extend(("--skill", skill["name"]))
     server = {"command": sys.executable, "args": [*args, "--parent", sid]}
@@ -49,9 +52,14 @@ def launch(session, *, schema_path=None, endpoint=None, prompt=None):
             raise PortError(f"Extra directory changed or unavailable: {folder}")
     spec = Launch(endpoint.args.copy(), session["cwd"], env)
     adapter = ADAPTERS[session["provider"]]
-    spec.argv = adapter.command(
-        {**session, "backend": backend}, spec, server, hint, effort, schema_path, prompt
-    )
+    try:
+        spec.argv = adapter.command(
+            {**session, "backend": backend}, spec, server, hint, effort, schema_path, prompt
+        )
+    except Exception:
+        if spec.workspace:
+            spec.workspace.cleanup()
+        raise
     return spec
 
 
@@ -84,6 +92,14 @@ def claude_command(session, spec, server, hint, effort):
         argv.extend(["--effort", effort])
     if directories:
         argv.extend(["--add-dir", *directories])
+    if session_skills.native(session):
+        spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="claude-")
+        plugin = Path(spec.workspace.name)
+        manifest = plugin / ".claude-plugin" / "plugin.json"
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps({"name": "agp", "version": "1.0.0"}), encoding="utf-8")
+        session_skills.stage(session["skills"], plugin / "skills")
+        argv.extend(["--plugin-dir", str(plugin)])
     if schema := session.get("output_schema"):
         argv.extend(["--json-schema", json.dumps(schema, ensure_ascii=False)])
     return argv
@@ -91,6 +107,9 @@ def claude_command(session, spec, server, hint, effort):
 
 def codex_command(session, spec, server, effort, schema_path):
     backend = session["backend"]
+    if session_skills.native(session):
+        for skill in session["skills"]:
+            session_skills.check_name(skill, skill["path"])
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
     # Only the injected, descendant-scoped server may run without prompting.
@@ -102,31 +121,55 @@ def codex_command(session, spec, server, effort, schema_path):
         + ",".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in server.items())
         + "}"
     )
+    overrides = ["-c", config, *spec.argv]
     if backend == "protocol":
-        argv = ["codex", "app-server", "-c", config, *spec.argv]
-    else:
-        argv = ["codex", "-c", config, *spec.argv]
-        if instructions:
-            argv.extend(
-                ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
+        return ["codex", "app-server", *overrides]
+    if instructions:
+        overrides.extend(
+            ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
+        )
+    if effort:
+        overrides.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
+    if session_skills.native(session):
+        # Discovery roots are scoped to one app-server process. The CLI and
+        # TUI connect only to this worker's server, never the default socket.
+        spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
+        address = "unix://" + str(Path(spec.workspace.name) / "rpc.sock")
+        if backend == "exec":
+            overrides.extend(
+                ["-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"']
             )
-        if effort:
-            argv.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
+        if directories:
+            overrides.extend(
+                [
+                    "-c",
+                    "sandbox_workspace_write.writable_roots="
+                    + json.dumps(directories, ensure_ascii=False),
+                ]
+            )
+        spec.codex_server = ["codex", "app-server", "--listen", address, *overrides]
+        argv = ["codex", "--remote", address]
+        if backend == "exec":
+            argv.extend(["exec", "--json"])
+            if effort:
+                # Remote resume otherwise keeps the thread's previous effort.
+                argv.extend(["--effort", effort])
+    else:
+        argv = ["codex", *overrides]
         if backend == "exec":
             argv.extend(["-a", "never", "exec", "--json", "--sandbox", "workspace-write"])
         else:
-            # The TUI must own its local session rather than joining a shared daemon.
             argv.append("--no-daemon")
-        if session["model"]:
-            argv.extend(["--model", session["model"]])
         for directory in directories:
             argv.extend(["--add-dir", directory])
-        if schema_path:
-            argv.extend(["--output-schema", str(schema_path)])
-        if session["native_id"]:
-            argv.extend(["resume", session["native_id"]])
-        if backend == "exec":
-            argv.append("-")
+    if session["model"]:
+        argv.extend(["--model", session["model"]])
+    if schema_path:
+        argv.extend(["--output-schema", str(schema_path)])
+    if session["native_id"]:
+        argv.extend(["resume", session["native_id"]])
+    if backend == "exec":
+        argv.append("-")
     return argv
 
 
@@ -315,17 +358,24 @@ async def codex_exec(proc, prompt, emit):
 class Codex:
     """Small sequential app-server client. Server requests can interleave with responses."""
 
-    def __init__(self, proc):
+    def __init__(self, proc, socket=None):
         self.proc = proc
+        self.socket = socket
         self.thread = None
         self.serial = 0
         self.early = deque()
         self.default_effort = None
         self.overridden = False
 
+    async def send(self, message):
+        if self.socket:
+            await self.socket.send(json.dumps(message))
+        else:
+            await write(self.proc, message)
+
     async def read(self):
         while True:
-            msg = await receive(self.proc)
+            msg = json.loads(await self.socket.recv()) if self.socket else await receive(self.proc)
             if "id" not in msg or "method" not in msg:
                 return msg
             method = msg["method"]
@@ -337,11 +387,11 @@ class Codex:
                 reply = {"result": {"decision": "decline"}}
             else:
                 reply = {"error": {"code": -32601, "message": "No interactive handler"}}
-            await write(self.proc, {"id": msg["id"], **reply})
+            await self.send({"id": msg["id"], **reply})
 
     async def request(self, method, params):
         self.serial += 1
-        await write(self.proc, {"id": self.serial, "method": method, "params": params})
+        await self.send({"id": self.serial, "method": method, "params": params})
         while True:
             msg = await self.read()
             if msg.get("id") != self.serial:
@@ -358,14 +408,25 @@ class Codex:
                 raise PortError(msg["error"]["message"])
             return msg["result"]
 
-    async def initialize(self):
+    async def initialize(self, session=None):
         await self.request(
             "initialize",
             {
                 "clientInfo": {"name": "agport", "version": __version__, "title": "agent-port"},
             },
         )
-        await write(self.proc, {"method": "initialized"})
+        await self.send({"method": "initialized"})
+        if session and session_skills.native(session):
+            try:
+                await self.request(
+                    "skills/extraRoots/set",
+                    {"extraRoots": [s["path"] for s in session["skills"]]},
+                )
+            except PortError as exc:
+                raise PortError(
+                    f"Codex could not register native skills: {exc}. "
+                    "Upgrade Codex or create a session with --skill-mode mcp."
+                ) from exc
 
     async def config(self, session):
         # Overrides replace the existing field. Keep the effective settings,
@@ -374,7 +435,7 @@ class Codex:
         return result["config"]
 
     async def start(self, session):
-        await self.initialize()
+        await self.initialize(session)
         params = {
             "cwd": session["cwd"],
             "sandbox": "workspace-write",
@@ -531,7 +592,21 @@ def append_instructions(config, text):
     return (previous + "\n\n" if previous else "") + text
 
 
-async def codex_instructions(session, endpoint):
+def codex_stdio(session):
+    """Use a one-shot stdio server for operations remote exec cannot express."""
+    if session["provider"] != "codex":
+        return False
+    if session["backend"] == "protocol" or session.get("operation") == "compact":
+        return True
+    if not session_skills.native(session) or session["backend"] != "exec":
+        return False
+    # Remote exec rejects schemas. Only thread/start and thread/resume can
+    # capture and restore an implicit (possibly null) default after an override.
+    implicit = not session.get("effort") and ("turn_effort" in session or "effort" in session)
+    return bool(session.get("output_schema")) or implicit
+
+
+async def codex_cli_settings(session, endpoint):
     """CLI and PTY launches also need the effective Codex configuration."""
     proc = await asyncio.create_subprocess_exec(
         "codex",
@@ -549,7 +624,15 @@ async def codex_instructions(session, endpoint):
         client = Codex(proc)
         client.emit = lambda *_: None
         await client.initialize()
-        return append_instructions(await client.config(session), session["instructions"])
+        existing = await client.config(session)
+        settings = {}
+        if instructions := session.get("instructions"):
+            settings["instructions"] = append_instructions(existing, instructions)
+        if session_skills.native(session) and session.get("add_dirs"):
+            sandbox = existing.get("sandbox_workspace_write") or {}
+            roots = (sandbox.get("writable_roots") or []) + session["add_dirs"]
+            settings["add_dirs"] = list(dict.fromkeys(roots))
+        return {**session, **settings}
     finally:
         await reap(proc)
 
@@ -563,6 +646,7 @@ class Worker:
         self.stderr = None
         self.tail = bytearray()
         self.codex = None
+        self.codex_server = None
         self.terminal = None
         self.effort = None
         self.schema_dir = None
@@ -572,6 +656,8 @@ class Worker:
 
     def reusable(self, session, endpoint):
         if self.pid is None or endpoint != self.endpoint:
+            return False
+        if self.codex_server and self.codex_server.returncode is not None:
             return False
         if (
             session.get("operation") == "compact"
@@ -595,30 +681,71 @@ class Worker:
             return self.proc.pid
         return None
 
+    async def start_codex_server(self, spec, session):
+        """Set process-local discovery roots before exec or the TUI starts a thread."""
+        from websockets.asyncio.client import unix_connect
+        from websockets.exceptions import WebSocketException
+
+        if self.terminal:
+            spec.codex_server.extend(self.terminal.codex_notify())
+        self.codex_server = await asyncio.create_subprocess_exec(
+            *spec.codex_server,
+            cwd=spec.cwd,
+            env=spec.env,
+            start_new_session=True,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        path = Path(spec.workspace.name) / "rpc.sock"
+        while not path.exists():
+            if self.codex_server.returncode is not None:
+                raise PortError(
+                    "Codex app server exited before opening its private socket. "
+                    "Upgrade Codex or create a session with --skill-mode mcp."
+                )
+            await asyncio.sleep(0.02)
+        try:
+            async with unix_connect(str(path), uri="ws://localhost", close_timeout=1) as socket:
+                client = Codex(self.codex_server, socket)
+                client.emit = lambda *_: None
+                await client.initialize(session)
+        except (OSError, WebSocketException) as exc:
+            raise PortError(f"Cannot configure the private Codex app server: {exc}") from exc
+
     async def start(self, session, prompt):
+        if codex_stdio(session):
+            session = {**session, "backend": "protocol"}
         if session.get("operation") == "compact":
-            # Codex exec has no compaction command. Resume the same thread
-            # through a one-off app server. Never submit /compact as user text.
             session = session.copy()
             session.pop("output_schema", None)
-            if session["provider"] == "codex":
-                session["backend"] = "protocol"
         self.effort = session.get("turn_effort", session.get("effort"))
         schema_path = None
         if session["provider"] == "codex" and session["backend"] != "protocol":
-            if session.get("instructions"):
-                merged = await asyncio.wait_for(codex_instructions(session, self.endpoint), 15)
-                session = {**session, "instructions": merged}
+            if session.get("instructions") or (
+                session_skills.native(session) and session.get("add_dirs")
+            ):
+                session = await asyncio.wait_for(codex_cli_settings(session, self.endpoint), 15)
             if schema := session.get("output_schema"):
                 self.schema_dir = tempfile.TemporaryDirectory(dir=home(), prefix="schema-")
                 schema_path = Path(self.schema_dir.name) / "schema.json"
                 schema_path.write_text(json.dumps(schema), encoding="utf-8")
-        spec = launch(session, schema_path=schema_path, endpoint=self.endpoint, prompt=prompt)
+        kwargs = {"schema_path": schema_path, "endpoint": self.endpoint, "prompt": prompt}
+        if session_skills.native(session):
+            spec = await asyncio.to_thread(launch, session, **kwargs)
+        else:
+            spec = launch(session, **kwargs)
         self.workspace = spec.workspace
         if session["backend"] == "pty":
             from .terminal import Terminal
 
             self.terminal = Terminal()
+        if spec.codex_server:
+            try:
+                await asyncio.wait_for(self.start_codex_server(spec, session), 15)
+            except asyncio.TimeoutError:
+                raise PortError("Timed out configuring the private Codex app server") from None
+        if self.terminal:
             self.proc = await self.terminal.start(spec, session, prompt)
             return
         self.proc = await asyncio.create_subprocess_exec(
@@ -662,8 +789,12 @@ class Worker:
         if self.terminal:
             self.terminal.close()
         try:
-            if self.proc:
-                await reap(self.proc)
+            try:
+                if self.proc:
+                    await reap(self.proc)
+            finally:
+                if self.codex_server:
+                    await reap(self.codex_server)
         finally:
             if self.workspace:
                 self.workspace.cleanup()

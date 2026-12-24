@@ -68,6 +68,7 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--effort high` | `effort="high"` | Session default on creation. On `send`, override only that turn by managed ID or name on `exec` or `protocol`. |
 | `--instructions TEXT` | `instructions="Review only."` | Append standing instructions at provider startup, including resumes. Keep task input in `prompt`. |
 | `--skill DIR` | `skills=["./skills/review"]` | Assign a skill on `new` or `adopt`. Repeat for more. Children can pass along selected names. |
+| `--skill-mode mcp` | `skill_mode="mcp"` | Select AGP's compatibility reader. The default for new assignments is `native`. |
 | `--output-schema FILE` | `output_schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` | Request and validate a JSON object every turn. Read `output` from the completed turn. Use `exec` or `protocol`. |
 | `--max-runtime 600` | `max_runtime=600` | Positive seconds until AGP interrupts each turn, including provider startup. |
 | `--max-children 0` | `max_children=0` | Maximum open direct AGP children. Zero makes a leaf. Closing a child frees a slot. |
@@ -81,9 +82,10 @@ Codex, Claude and Antigravity accept provider settings. Echo accepts only the li
 ## Session skills
 
 - As operator, use `agp new codex --skill ./skills/review --skill ./skills/testing/SKILL.md` or `Session.create("codex", skills=["./skills/review", "./skills/testing"])`. Standalone MCP `new` and native `adopt` also take paths. Resolve relative paths from the caller's directory. Each `SKILL.md` needs YAML `name` and `description`.
-- As a worker, check the session catalog. When a description matches the task, call `read_skill(name="review")` before using it. Request references as needed with `read_skill(name="review", path="references/checklist.md")`. If MCP is still starting, read the file in the catalog directory with the provider's tools when permitted.
+- The default `native` mode uses the provider's own discovery. Request a skill explicitly with `-p '$review Check the diff'` on Codex, `-p '/agp:review Check the diff'` on Claude or `-p '/review Check the diff'` on Antigravity. Use single quotes in a shell. Native assignments enable headless slash command expansion on Antigravity.
+- In `mcp` mode, call `read_skill(name="review")` before using a matching skill. Request references with `read_skill(name="review", path="references/checklist.md")`. This text reader is available only in compatibility mode. It rejects symlinks and limits UTF-8 files to 256 KiB each.
 - To pass a subset to a child, use injected MCP `new(provider="claude", skills=["review"])`, `parent.spawn("claude", skills=["review"])` or `agp new claude --skill review` from the parent. Use the YAML name. Children inherit no AGP skills automatically. Leaf workers can read assigned skills.
-- Assign only trusted directories without secrets. The reader can access current UTF-8 text files inside them up to 256 KiB each. It rejects symlinks and never executes scripts. No persistent install is needed.
+- Assigned children inherit the loading mode. Use only trusted directories without secrets. Native skills can run scripts and hooks under provider policy. Keep sources available on resume. Claude and Antigravity refresh private copies on launch, while Codex reads the original directories.
 
 ## Antigravity
 

@@ -1,4 +1,4 @@
-"""Session-local skill catalogs. Only load a skill's instructions on request."""
+"""Validate session skill grants and provision native or MCP discovery."""
 
 import json
 import os
@@ -9,9 +9,12 @@ from pathlib import Path
 
 from .common import PortError
 
+MODES = ("native", "mcp")
 HEADER_BYTES = 16 * 1024
 FILE_BYTES = 256 * 1024
 CATALOG_BYTES = 32 * 1024
+STAGE_BYTES = 64 * 1024 * 1024
+STAGE_ENTRIES = 4096
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
@@ -38,36 +41,51 @@ def paths(values, *, scoped=False):
 
 
 @contextmanager
+def directory_fd(directory):
+    """Reopen canonical components without following links, even after a restart."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    folder = None
+    try:
+        folder = os.open("/", flags)
+        for part in Path(directory).parts[1:]:
+            child = os.open(part, flags, dir_fd=folder)
+            os.close(folder)
+            folder = child
+        yield folder
+    finally:
+        if folder is not None:
+            os.close(folder)
+
+
+@contextmanager
+def regular_file(folder, name):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise PortError("Expected a regular skill file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def bundle_file(directory, relative):
-    """Walk canonical components without following links, including after a restart."""
     if not isinstance(relative, str) or not relative or "\0" in relative:
         raise PortError("Expected a relative skill file path")
     path = Path(relative)
     if path.is_absolute() or ".." in path.parts or not path.name:
         raise PortError("Expected a relative file inside the skill directory")
-    flags = os.O_RDONLY | os.O_NOFOLLOW
-    folder = None
     try:
-        folder = os.open("/", flags | os.O_DIRECTORY)
-        for part in (*Path(directory).parts[1:], *path.parts[:-1]):
-            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=folder)
-            os.close(folder)
-            folder = child
-        fd = os.open(path.name, flags | os.O_NONBLOCK, dir_fd=folder)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise PortError("Expected a regular skill file")
-            with os.fdopen(fd, "rb", closefd=False) as stream:
-                yield stream
-        finally:
-            os.close(fd)
+        with (
+            directory_fd(Path(directory) / path.parent) as folder,
+            regular_file(folder, path.name) as stream,
+        ):
+            yield stream
     except (OSError, ValueError):
         raise PortError(
             f"Cannot read skill file {path} in {directory}. Check the path and symlinks."
         ) from None
-    finally:
-        if folder is not None:
-            os.close(folder)
 
 
 def metadata(folder):
@@ -140,6 +158,80 @@ def select(values, parent=None):
             raise PortError("Session skill catalog exceeds 32 KiB")
         selected[key] = skill
     return list(selected.values())
+
+
+def settings(values, mode=None, parent=None):
+    """Persist the choice. Sessions stored before native support used MCP."""
+    if values is None or values == []:
+        if mode is not None:
+            raise PortError("skill_mode requires at least one skill")
+        return {}
+    if mode is not None and mode not in MODES:
+        raise PortError("Expected skill_mode native or mcp")
+    if parent:
+        inherited = parent.get("skill_mode", "mcp")
+        if mode is not None and mode != inherited:
+            raise PortError("Children inherit their parent's skill_mode")
+        mode = inherited
+    return {"skills": select(values, parent), "skill_mode": mode or "native"}
+
+
+def native(session):
+    return session.get("skill_mode") == "native" and bool(session.get("skills"))
+
+
+def check_name(skill, folder):
+    if metadata(str(folder))["name"] != skill["name"]:
+        raise PortError(f"Skill changed name since assignment: {skill['name']}")
+
+
+def stage(skills, destination):
+    """Copy only granted bundles into a worker's private plugin or workspace."""
+    remaining = STAGE_BYTES
+    entries = STAGE_ENTRIES
+
+    def copy_tree(folder, target, depth=0):
+        nonlocal remaining, entries
+        if depth > 64:
+            raise PortError("Skill directory nesting exceeds 64 levels")
+        target.mkdir(mode=0o700, parents=True)
+        with os.scandir(folder) as listing:
+            for entry in listing:
+                if entry.name.startswith(".") or entry.name == "__pycache__":
+                    continue
+                entries -= 1
+                if entries < 0:
+                    raise PortError("Native skill bundles exceed 4096 files and directories")
+                path = target / entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+                    child = os.open(entry.name, flags, dir_fd=folder)
+                    try:
+                        copy_tree(child, path, depth + 1)
+                    finally:
+                        os.close(child)
+                elif entry.is_file(follow_symlinks=False):
+                    with regular_file(folder, entry.name) as src, path.open("xb") as dst:
+                        while chunk := src.read(65536):
+                            remaining -= len(chunk)
+                            if remaining < 0:
+                                raise PortError("Native skill bundles exceed 64 MiB")
+                            dst.write(chunk)
+                        if os.fstat(src.fileno()).st_mode & 0o111:
+                            path.chmod(0o700)
+                else:
+                    raise PortError(f"Unsupported skill symlink or special file: {entry.name}")
+
+    for skill in skills:
+        target = destination / skill["name"]
+        if target.is_relative_to(skill["path"]):
+            raise PortError("Skill directory must be separate from the worker workspace")
+        try:
+            with directory_fd(skill["path"]) as folder:
+                copy_tree(folder, target)
+            check_name(skill, target)
+        except OSError as exc:
+            raise PortError(f"Cannot stage skill {skill['name']}: {exc}") from None
 
 
 def instructions(skills, *, delegate):

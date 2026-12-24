@@ -62,6 +62,7 @@ class Client:
         effort=None,
         instructions=None,
         skills=None,
+        skill_mode=None,
         output_schema=None,
         max_runtime=None,
         max_children=None,
@@ -109,6 +110,7 @@ class Client:
             "effort": effort,
             "instructions": instructions,
             "skills": session_skills.paths(skills, scoped=bool(self.parent)),
+            "skill_mode": skill_mode,
             "output_schema": output_schema,
             "max_runtime": max_runtime,
             "max_children": max_children,
@@ -183,9 +185,14 @@ class Client:
     def inspect(self, ref, *, after=None, limit=30):
         return self.call("inspect", session=ref, after=after, limit=limit)
 
-    def adopt(self, ref, *, name=None, backend=None, skills=None):
+    def adopt(self, ref, *, name=None, backend=None, skills=None, skill_mode=None):
         return self.call(
-            "adopt", session=ref, name=name, backend=backend, skills=session_skills.paths(skills)
+            "adopt",
+            session=ref,
+            name=name,
+            backend=backend,
+            skills=session_skills.paths(skills),
+            skill_mode=skill_mode,
         )
 
     def context(self, session):
@@ -312,11 +319,10 @@ class Session:
         return session
 
     @classmethod
-    def adopt(cls, ref, *, name=None, client=None, backend=None, skills=None):
+    def adopt(cls, ref, *, name=None, client=None, backend=None, skills=None, skill_mode=None):
         client = client or Client()
-        return cls(
-            client.adopt(ref, name=name, backend=backend, skills=skills)["id"], client=client
-        )
+        row = client.adopt(ref, name=name, backend=backend, skills=skills, skill_mode=skill_mode)
+        return cls(row["id"], client=client)
 
     def spawn(self, provider, **options):
         """Delegate to a child of this session, inheriting its workspace."""

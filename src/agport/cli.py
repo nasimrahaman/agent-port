@@ -14,6 +14,7 @@ from .common import BACKENDS, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortErro
 from .context import describe as describe_context
 from .options import SCHEMA_BYTES
 from .prime import SKILL_DIR, TOPICS, guide
+from .session_skills import MODES as SKILL_MODES
 from .skill import SKILL_PROVIDERS, manage
 
 
@@ -193,6 +194,11 @@ def parser():
             action="append",
             metavar="DIR",
             help="assign a skill directory or SKILL.md (repeatable, children can use granted names)",
+        )
+        p.add_argument(
+            "--skill-mode",
+            choices=SKILL_MODES,
+            help="use provider-native skills (default) or AGP's MCP reader for compatibility",
         )
     command("show", "inspect session metadata", True)
     logs = command("logs", "read a page of events", True)
@@ -462,7 +468,9 @@ def execute(a):
     if op == "inspect":
         return inspect_native(client, a)
     if op == "adopt":
-        row = client.adopt(a.session, name=a.name, backend=a.backend, skills=a.skills)
+        row = client.adopt(
+            a.session, name=a.name, backend=a.backend, skills=a.skills, skill_mode=a.skill_mode
+        )
         return output(row if a.json else row["id"], a.json)
     if op == "ls":
         return output(client.list(all=a.all, native=not a.managed and not client.parent), a.json)
@@ -495,6 +503,7 @@ def execute(a):
                     effort=a.effort,
                     instructions=a.instructions,
                     skills=a.skills,
+                    skill_mode=a.skill_mode,
                     output_schema=read_schema(a.output_schema)
                     if a.output_schema is not None
                     else None,

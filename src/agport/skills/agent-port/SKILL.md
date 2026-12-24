@@ -5,9 +5,9 @@ description: Coordinate persistent local Codex, Claude Code and Antigravity sess
 
 # Supervise sessions with agent-port
 
-Repeat `--skill DIR` per session. Pass `skills` by name to children. `agp skill install` links this guide.
+Repeat `--skill DIR` for native skills. Pass `skills` by name to children. `agp skill install` links this guide.
 
-Check `agp providers --check --json` or MCP `providers(check=true)`. Use `--backend exec` per turn, `protocol` for reuse or `pty` for `agp attach ID -i` (Ctrl-] detaches).
+Run `agp providers --check --json` or `providers(check=true)`. Use `--backend exec` per turn, `protocol` for reuse or `pty` for `agp attach ID -i` (Ctrl-] detaches).
 
 1. **Check progress.** Use `agp overview --json` or MCP `overview`. Check attention first. Find history with `agp search "phrase" --json`. Check provider, directory and parent before reuse. Leave unrelated sessions alone.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Use `agy` for Antigravity, `claude` for Claude or `echo` offline. Scope workers with `--instructions`, `--effort high`, `--max-runtime 600` and `--max-children 0` for leaves. See `--endpoint`, `--output-schema`, `--add-dir`. Save **id and turn**.

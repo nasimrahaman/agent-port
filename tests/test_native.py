@@ -102,13 +102,20 @@ class NativeSessions(NativeCase):
         ref = f"claude:{CLAUDE}"
         row = json.loads(cli("adopt", ref, "--skill", str(skill), "--json"))
         self.assertEqual(row["skills"][0]["name"], "review")
+        self.assertEqual(row["skill_mode"], "native")
+        with self.assertRaisesRegex(PortError, "different skill_mode"):
+            Session.adopt(ref, skills=[skill], skill_mode="mcp")
         self.assertEqual(Session.adopt(ref, skills=[skill]).id, row["id"])
         with self.assertRaisesRegex(PortError, "different skills"):
             self.client.adopt(ref, skills=[])
         other = invoke(
-            self.client, "adopt", {"session": f"codex:{CODEX}", "skills": [str(skill)]}, native=True
+            self.client,
+            "adopt",
+            {"session": f"codex:{CODEX}", "skills": [str(skill)], "skill_mode": "mcp"},
+            native=True,
         )
         self.assertEqual(other["skills"], row["skills"])
+        self.assertEqual(other["skill_mode"], "mcp")
 
     def test_overview_activity_evidence_and_native_scope(self):
         self.live_claude()

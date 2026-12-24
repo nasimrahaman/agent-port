@@ -44,7 +44,7 @@ The stable `id` survives closing. A name can be reused. `turn` starts at 0 befor
 }
 ```
 
-`show` includes configured `effort`, `instructions`, `skills`, `output_schema`, `max_runtime`, `max_children` and `add_dirs` at the top level. Each `skills` entry has a `name`, `description` and absolute directory `path`. These settings are omitted from `ls`. A turn's `effort` is the requested override or session default, null for provider choice. For completed schema turns, `output` contains the validated object and `answer` its JSON text. Python `Session.wait` returns the text and `Client.wait` returns the record.
+`show` includes configured `effort`, `instructions`, `skills`, `skill_mode`, `output_schema`, `max_runtime`, `max_children` and `add_dirs` at the top level. Each `skills` entry has a `name`, `description` and absolute directory `path`. The session's `skill_mode` is `native` or `mcp` when skills are assigned. These settings are omitted from `ls`. A turn's `effort` is the requested override or session default, null for provider choice. For completed schema turns, `output` contains the validated object and `answer` its JSON text. Python `Session.wait` returns the text and `Client.wait` returns the record.
 
 Antigravity turns expose per-turn `usage` when available. `usage` events also carry provider `cumulative` totals. `tool_output` records completion metadata and omits tool payloads.
 

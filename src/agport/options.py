@@ -72,9 +72,14 @@ async def validate_options(provider, backend, parent, child_limit, options):
         validate(options, parent)
     if "effort" in options:
         check_effort(provider, options["effort"])
-    if "skills" in options:
-        options["skills"] = await asyncio.to_thread(
-            session_skills.select, options["skills"], parent
+    if "skills" in options or "skill_mode" in options:
+        options.update(
+            await asyncio.to_thread(
+                session_skills.settings,
+                options.pop("skills", None),
+                options.pop("skill_mode", None),
+                parent,
+            )
         )
     instructions = options.get("instructions")
     if instructions is not None and (

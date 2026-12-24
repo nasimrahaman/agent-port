@@ -8,7 +8,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import context
+from . import context, session_skills
 from .common import PortError, ProviderInterrupted, home
 from .endpoints import private_file
 from .providers import receive, write
@@ -90,7 +90,9 @@ def command(session, spec, server, hint, effort, prompt):
     check_bypass(session)
     argv = ["agy", "--no-server"]
     if session["backend"] != "pty":
-        argv.extend(["--disable-slash-commands", "--output-format", "stream-json"])
+        if not session_skills.native(session):
+            argv.append("--disable-slash-commands")
+        argv.extend(["--output-format", "stream-json"])
         if session["backend"] == "protocol":
             argv.extend(["--input-format", "stream-json"])
         else:
@@ -132,6 +134,8 @@ def command(session, spec, server, hint, effort, prompt):
     spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="agy-")
     config = Path(spec.workspace.name) / ".agents"
     (config / "rules").mkdir(parents=True)
+    if session_skills.native(session):
+        session_skills.stage(session["skills"], config / "skills")
     (config / "mcp_config.json").write_text(
         json.dumps({"mcpServers": {**extra, "agp": server}}), encoding="utf-8"
     )

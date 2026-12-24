@@ -111,12 +111,14 @@ assert "--no-server" in args
 pty = "--prompt-interactive" in args
 streaming = option("--input-format") == "stream-json"
 if not pty:
-    assert "--disable-slash-commands" in args
     assert option("--output-format") == "stream-json"
     assert streaming == ("-p" not in args)
 settings = json.loads(option("--settings"))
 workspace = Path(args[-3] if pty else args[-1])
 cfg = workspace / ".agents"
+assigned = sorted(p.parent.name for p in cfg.glob("skills/*/SKILL.md"))
+if not pty:
+    assert ("--disable-slash-commands" in args) == (not assigned)
 servers = json.loads((cfg / "mcp_config.json").read_text())["mcpServers"]
 server = servers["agp"]
 assert server["args"][-1] == os.environ["AGP_PARENT"]
@@ -130,6 +132,7 @@ if path := os.getenv("AGP_AGY_TRACE"):
             json.dumps(
                 {
                     "argv": args,
+                    "assigned": assigned,
                     "instructions": (cfg / "rules/agent-port.md").read_text(),
                     "servers": list(servers),
                     "settings": settings,

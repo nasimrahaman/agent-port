@@ -160,11 +160,11 @@ class Port:
 
     async def run_turn(self, session, number, prompt):
         sid = session["id"]
-        if skills := session.get("skills"):
+        if session.get("skills") and not session_skills.native(session):
             # Use each provider's persistent instruction channel. The user's
             # prompt and saved instructions stay unchanged across resumes.
             guidance = session_skills.instructions(
-                skills, delegate=session.get("max_children") != 0
+                session["skills"], delegate=session.get("max_children") != 0
             )
             if session.get("instructions"):
                 guidance += "\n\n" + session["instructions"]
@@ -192,7 +192,7 @@ class Port:
         if worker is None:
             if (
                 session["provider"] == "codex"
-                and session["backend"] == "protocol"
+                and (session["backend"] == "protocol" or session_skills.native(session))
                 and session["native_id"]
                 and not session.get("effort")
             ):
@@ -216,7 +216,7 @@ class Port:
             # PTYs have no usage events. Codex exec reports cumulative usage,
             # so use the latest token_count in the provider's own transcript.
             if session["backend"] == "pty" or (
-                session["backend"] == "exec" and session["provider"] == "codex" and not compact
+                session["backend"] == "exec" and session["provider"] == "codex" and not worker.codex
             ):
                 native_id = self.store.get(sid)["native_id"]
                 if usage := await asyncio.to_thread(context.lookup, session["provider"], native_id):
@@ -454,7 +454,7 @@ class Port:
             if r["native_id"]
         }
 
-    def adopt(self, item, *, name=None, backend=None, skills=None):
+    def adopt(self, item, *, name=None, backend=None, options=None):
         if item.status != "saved":
             raise PortError(
                 "Session is open or ownership is uncertain. Release it in the provider first."
@@ -472,7 +472,7 @@ class Port:
             None,
             native_id=item.native_id,
             backend=backend,
-            options={"skills": skills} if skills else None,
+            options=options,
         )
 
     async def external(self, op, args):
@@ -505,9 +505,11 @@ class Port:
             return await asyncio.to_thread(
                 native.inspect, item, limit=args.get("limit", 30), after=args.get("after")
             )
-        skills = None
-        if op == "adopt" and args.get("skills") is not None:
-            skills = await asyncio.to_thread(session_skills.select, args["skills"])
+        options = None
+        if op == "adopt" and (args.get("skills") is not None or args.get("skill_mode") is not None):
+            options = await asyncio.to_thread(
+                session_skills.settings, args.get("skills"), args.get("skill_mode")
+            )
         # Decide once under the same lock as explicit adoption and close. A failed
         # live request may already have reached Codex. Never retry it as a resume.
         async with self.registry:
@@ -522,11 +524,13 @@ class Port:
                     row = self.store.get(owner)
                     if args.get("backend") not in (None, row["backend"]):
                         raise PortError("Existing session uses a different backend")
-                    if skills is not None and skills != row.get("skills", []):
+                    if options is not None and options.get("skills", []) != row.get("skills", []):
                         raise PortError("Existing session uses different skills")
+                    if args.get("skill_mode") not in (None, row.get("skill_mode", "mcp")):
+                        raise PortError("Existing session uses a different skill_mode")
                     return row
                 return self.adopt(
-                    item, name=args.get("name"), backend=args.get("backend"), skills=skills
+                    item, name=args.get("name"), backend=args.get("backend"), options=options
                 )
             if op == "send_ref":
                 if owner:
@@ -632,8 +636,8 @@ class Port:
             return "Stopped"
         parent = self.ancestor(scope)
         if op == "read_skill":
-            if not parent:
-                raise PortError("read_skill requires a managed session")
+            if not parent or session_skills.native(parent):
+                raise PortError("read_skill requires a managed session using MCP skills")
             return await asyncio.to_thread(session_skills.read, parent.get("skills", []), **args)
         if op == "report":
             return report(self, parent, **args)
