@@ -109,6 +109,43 @@ For interactive workflows, choose `pty` and use the same `send`, `wait`,
 backend and current provider PID when resident. Treat the session ID as the
 stable handle.
 
+### Automatic permission review
+
+Use `--permission-mode auto` on `new` or `adopt` to request the provider's
+own automatic review on `exec`, `protocol` or `pty`. For example, run a
+review and inspect the policy the provider reported for that turn.
+
+```sh
+agp new codex -n reviewer --permission-mode auto -p "Review the diff." --wait --json
+agp show reviewer --json
+agp overview --attention --managed --json
+```
+
+Python and standalone MCP accept `permission_mode="auto"`. Same-provider
+children inherit the mode. Children using another provider start with its
+usual settings. Injected agents cannot choose a mode. Omit the option to
+preserve existing launch behavior.
+
+| Provider | What AGP requests |
+| --- | --- |
+| Codex | [Auto review](https://learn.chatgpt.com/docs/sandboxing/auto-review) with workspace-write, on-request approvals and the `auto_review` reviewer. Local exec and PTY clients use `--approve-for-me`. |
+| Claude Code | [`--permission-mode auto`](https://code.claude.com/docs/en/permission-modes). Claude decides eligibility using its model, account and settings. |
+| Antigravity | [`--mode auto`](https://antigravity.google/docs/cli/modes/). The CLI can fall back to default when the terminal sandbox is unavailable. |
+
+`permission_mode` records the request. For auto requests, check
+`effective_permission_mode` in `wait --json`, `show --json` or `overview --json`.
+`auto` means the provider confirmed the policy. `unknown` means AGP lacks
+confirmation, for example when a transcript is missing or Antigravity
+only reports its tool permission preset. A confirmed change includes
+`permission_fallback` and appears in `overview --attention`. A turn can still
+complete successfully. Plain `wait` prints warnings to stderr.
+
+Automatic review can still deny actions. AGP never retries the prompt or
+switches to bypass when auto is unavailable. `agp providers --json` lists
+accepted `permission_modes` per backend. Check the actual turn to verify
+support in the installed CLI. An explicit `default` uses the normal Codex
+launch settings or requests the provider's default mode on Claude and agy.
+
 ### Antigravity CLI
 
 Install [Antigravity CLI](https://antigravity.google/docs/install/), run
@@ -194,6 +231,7 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | Option | Effect |
 | --- | --- |
 | `--effort LEVEL` | Choose default reasoning effort. Override one managed `exec` or `protocol` turn with `send --effort`. The available levels depend on the model. |
+| `--permission-mode auto` | Request [automatic permission review](#automatic-permission-review) on `new` or `adopt`. Check `effective_permission_mode` on the turn. |
 | `--instructions TEXT` | Append standing guidance to Codex developer instructions, Claude's system prompt or Antigravity workspace rules. The user's prompt stays separate. |
 | `--skill DIR` | Assign a [session skill](#assign-skills-to-one-session) by directory or `SKILL.md` path. Repeat for more skills. |
 | `--skill-mode native` | Use provider discovery (default). Choose `mcp` for AGP's text reader. |
@@ -602,8 +640,8 @@ agp overview --attention --managed --json
 agp overview --provider claude --cwd ~/python --max-bytes 4096 --json
 ```
 
-Check `attention` for blockers, input requests, failures, interruptions and
-tool permission denials. A denial may have been worked around. Each row
+Check `attention` for blockers, input requests, failures, interruptions,
+permission denials and auto mode fallbacks. A denial may have been worked around. Each row
 keeps its underlying `status` alongside the summary `state` and its `basis`.
 For example, a worker can finish a turn asking for credentials. If it reports
 that blocker, the supervisor sees `status=completed` and `state=blocked`.
@@ -1101,7 +1139,8 @@ CLI / Python / MCP  ── private FIFO ──▶  local daemon  ──▶  SQLi
 - **Codex protocol** uses [app-server](https://learn.chatgpt.com/docs/app-server)
   over stdio. The adapter starts or resumes a thread, sends the turn and
   journals completed items. It asks for workspace-write with approval policy
-  `never`. The process-local [MCP configuration](https://developers.openai.com/codex/config-reference)
+  `never` unless you request [automatic review](#automatic-permission-review).
+  The process-local [MCP configuration](https://developers.openai.com/codex/config-reference)
   sets `default_tools_approval_mode = "approve"` on the injected `agp`
   server and named servers with explicit tool approval. Interactive escalation
   requests are declined. User configuration files are left untouched.

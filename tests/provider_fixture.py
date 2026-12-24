@@ -69,6 +69,12 @@ def answer(prompt, resumed):
     return ("resumed:" if resumed else "first:") + prompt
 
 
+def claude_mode():
+    if "--permission-mode" in args:
+        mode = args[args.index("--permission-mode") + 1]
+        return os.environ.get("AGP_FIXTURE_CLAUDE_MODE", mode)
+
+
 def claude():
     streaming = "--input-format" in args
     assert streaming or "-p" in args
@@ -76,7 +82,13 @@ def claude():
     resumed = resume in args
     while True:
         prompt = read()["message"]["content"] if streaming else sys.stdin.read()
-        emit(type="system", subtype="init", session_id=native, model="fixture")
+        emit(
+            type="system",
+            subtype="init",
+            session_id=native,
+            model="fixture",
+            permissionMode=claude_mode(),
+        )
         exercise(prompt)
         if prompt.startswith("/compact"):
             trace(compact=prompt)
@@ -255,7 +267,9 @@ def codex():
         start = read()
     trace(start=start)
     assert start["params"]["sandbox"] == "workspace-write"
-    assert start["params"]["approvalPolicy"] == "never"
+    policy = start["params"]["approvalPolicy"]
+    reviewer = start["params"].get("approvalsReviewer")
+    assert (policy, reviewer) in (("never", None), ("on-request", "auto_review"))
     resumed = start["method"] == "thread/resume"
     if resumed:
         assert start["params"]["threadId"] == native
@@ -268,6 +282,8 @@ def codex():
         result={
             "thread": {"id": native},
             "model": "fixture",
+            "approvalPolicy": policy,
+            "approvalsReviewer": os.environ.get("AGP_FIXTURE_REVIEWER", reviewer),
             "sandbox": {"writableRoots": roots},
             "reasoningEffort": config.get("model_reasoning_effort"),
         },
@@ -375,6 +391,7 @@ def terminal():
             command = shlex.split(hooks[event][0]["hooks"][0]["command"])
             payload = {
                 "hook_event_name": event,
+                "permission_mode": claude_mode(),
                 "session_id": native,
                 "last_assistant_message": text,
                 "error": "quota exceeded",
@@ -436,7 +453,10 @@ if __name__ == "__main__":
             sock = Path(args[args.index("--remote") + 1].removeprefix("unix://"))
             assert sock.is_socket()
             server_args = json.loads((sock.parent / "fixture.json").read_text())
-            if "exec" in args:
+            if 'approvals_reviewer="auto_review"' in server_args:
+                assert 'approval_policy="on-request"' in server_args
+                assert 'sandbox_mode="workspace-write"' in server_args
+            elif "exec" in args:
                 assert 'approval_policy="never"' in server_args
                 assert 'sandbox_mode="workspace-write"' in server_args
         assert "mcp_servers.agp" in str(server_args) and "agport.mcp" in str(server_args)

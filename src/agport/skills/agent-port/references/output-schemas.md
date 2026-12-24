@@ -19,7 +19,7 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | `logs`, MCP `events` | Array of events, oldest first within the page. |
 | `attach`, `inspect --follow` | One JSON event per line. |
 | `diff` | String with short Git status and tracked diff against HEAD. Truncated after 250,000 characters. |
-| `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume`, `steer`, `session_options` and `effort_levels` arrays, and a `turn_effort` boolean. Levels describe the adapter. Model support varies. |
+| `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume`, `steer`, `session_options`, `permission_modes` and `effort_levels` arrays, and a `turn_effort` boolean. Levels and modes describe the adapter. Provider support varies. |
 | `providers --check` | Adds `auth_mode` (`login`, `api_key`, `adc`, `unknown`), `endpoint` (host or null), `version` (string or null), `authenticated` (true, false for signed out, null for unknown or inapplicable), `ready` (boolean) and `reason` (null when ready, else `missing_cli`, `missing_api_key`, `invalid_endpoint`, `signed_out`, `auth_unknown`, `version_unknown` or `timeout`). Exit 0 means the report succeeded. Key presence can give `ready=true` with `authenticated=null`. No inference is attempted. Echo is always ready. |
 | `status`, `start` | Object with `client_version`, `daemon_version` (`legacy` through 0.3.1), boolean `upgrade_pending`, daemon `pid`, active turn count `running`, resident process count `processes` if available, `home`, `max_depth`, `max_children`, `max_jobs`. |
 | `prime` | Object with `topic` (null for the guide), `topics` and Markdown `text`. With `--path` only `path` is returned. |
@@ -56,6 +56,10 @@ Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wa
 ```
 
 Event kinds include `created`, `adopted`, `prompt`, `native`, `effort_default` (Codex resume settings), `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
+
+## Automatic permission review
+
+`permission_mode` is the requested session setting. For `auto`, `wait` reports `effective_permission_mode` for the specified turn. `show`, `ls` and `overview` give the latest observation. `unknown` means unverified. A confirmed fallback includes `permission_fallback` and triggers attention even if the answer succeeded. A `permission` event stores the observation as JSON in `text`. A new worker must confirm the mode again.
 
 ## Context usage
 

@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS session_options (
 CREATE TABLE IF NOT EXISTS turns (
     session TEXT REFERENCES sessions(id), turn INTEGER, prompt TEXT NOT NULL,
     status TEXT NOT NULL, answer TEXT, error TEXT, started REAL NOT NULL, finished REAL,
-    effort TEXT, operation TEXT NOT NULL DEFAULT 'send', context TEXT, PRIMARY KEY (session, turn)
+    effort TEXT, operation TEXT NOT NULL DEFAULT 'send', context TEXT, permissions TEXT,
+    PRIMARY KEY (session, turn)
 );
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY, session TEXT REFERENCES sessions(id), turn INTEGER,
@@ -43,6 +44,7 @@ CREATE VIEW IF NOT EXISTS overview AS
 SUMMARY = """
     SELECT o.*,
         (SELECT operation FROM turns WHERE session=o.id ORDER BY turn DESC LIMIT 1) AS operation,
+        (SELECT permissions FROM turns WHERE session=o.id ORDER BY turn DESC LIMIT 1) AS permissions,
         (SELECT context FROM turns WHERE session=o.id AND context IS NOT NULL
          ORDER BY turn DESC LIMIT 1) AS context
     FROM overview o
@@ -51,6 +53,8 @@ SUMMARY = """
 
 def decode(row):
     result = dict(row)
+    if permissions := result.pop("permissions", None):
+        result.update(json.loads(permissions))
     if result.get("context"):
         result["context"] = json.loads(result["context"])
     else:
@@ -83,6 +87,8 @@ class Store:
             self.db.execute("ALTER TABLE turns ADD COLUMN operation TEXT NOT NULL DEFAULT 'send'")
         if "context" not in columns:
             self.db.execute("ALTER TABLE turns ADD COLUMN context TEXT")
+        if "permissions" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN permissions TEXT")
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS measured ON turns(session, turn) WHERE context IS NOT NULL"
         )
@@ -105,12 +111,18 @@ class Store:
         if settings.get("skills"):
             # Older assignments granted access to the text reader only.
             settings.setdefault("skill_mode", "mcp")
-        return {**decode(row), **settings}
+        result = {**decode(row), **settings}
+        if result.get("permission_mode") == "auto":
+            result.setdefault("effective_permission_mode", "unknown")
+        return result
 
     def sessions(self, include_closed=False):
         sql = (
             f"SELECT s.*, opt.settings FROM ({SUMMARY}) AS s "
-            "LEFT JOIN session_options opt ON s.provider='agy' AND opt.session=s.id"
+            # Turns include their requested mode. Only idle sessions and legacy
+            # Antigravity rows need the full settings object to recover it.
+            "LEFT JOIN session_options opt ON opt.session=s.id AND "
+            "(s.operation IS NULL OR (s.provider='agy' AND s.permissions IS NULL))"
         )
         if not include_closed:
             sql += " WHERE closed IS NULL"
@@ -120,6 +132,8 @@ class Store:
             settings = row.pop("settings")
             if settings and (mode := json.loads(settings).get("permission_mode")):
                 row["permission_mode"] = mode
+                if mode == "auto":
+                    row.setdefault("effective_permission_mode", "unknown")
             rows.append(row)
         return rows
 
@@ -203,12 +217,23 @@ class Store:
             self.db.execute("UPDATE sessions SET closed=? WHERE id=?", (time.time(), sid))
             self.log(sid, 0, "closed", "")
 
-    def start(self, sid, number, prompt, *, effort=None, operation="send"):
+    def start(self, sid, number, prompt, *, effort=None, operation="send", permission_mode=None):
+        permissions = {"permission_mode": permission_mode}
+        if permission_mode == "auto":
+            permissions["effective_permission_mode"] = "unknown"
         with self.db:
             self.db.execute(
-                "INSERT INTO turns(session,turn,prompt,status,started,effort,operation) "
-                "VALUES(?,?,?,'running',?,?,?)",
-                (sid, number, prompt, time.time(), effort, operation),
+                "INSERT INTO turns(session,turn,prompt,status,started,effort,operation,permissions) "
+                "VALUES(?,?,?,'running',?,?,?,?)",
+                (
+                    sid,
+                    number,
+                    prompt,
+                    time.time(),
+                    effort,
+                    operation,
+                    json.dumps(permissions) if permission_mode else None,
+                ),
             )
             self.log(sid, number, "prompt", prompt)
 
@@ -223,6 +248,10 @@ class Store:
         with self.db:
             if kind == "native":
                 self.db.execute("UPDATE sessions SET native_id=? WHERE id=?", (text, sid))
+            if kind == "permission":
+                self.db.execute(
+                    "UPDATE turns SET permissions=? WHERE session=? AND turn=?", (text, sid, number)
+                )
             self.log(sid, number, kind, text)
 
     def finish(self, sid, number, status, answer=None, error=None):

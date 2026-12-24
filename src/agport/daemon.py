@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import signal
+import time
 from pathlib import Path
 
 from . import (
@@ -134,7 +135,7 @@ class Port:
     def record(self, sid, number, kind, text):
         if not isinstance(text, str) or len(text) > 500000:
             raise PortError("Invalid or oversized provider output")
-        if kind != "usage" and (worker := self.workers.get(sid)):
+        if kind not in ("usage", "permission") and (worker := self.workers.get(sid)):
             text = worker.endpoint.redact(text)
         if kind == "native":
             previous = self.store.get(sid)["native_id"]
@@ -172,8 +173,17 @@ class Port:
                 guidance += "\n\n" + session["instructions"]
             session = {**session, "instructions": guidance}
         compact = session["operation"] == "compact"
+        auto = session.get("permission_mode") == "auto"
+        observed = None
 
         def emit(kind, text):
+            nonlocal observed
+            if kind == "permission":
+                if not auto or not text or observed == text:
+                    return
+                observed = text
+                worker.permission = text
+                text = json.dumps(text)
             if kind == "context":
                 self.store.measure(sid, number, text)
                 return
@@ -209,6 +219,10 @@ class Port:
         self.workers[sid] = worker
         keep = False
         try:
+            started = time.time()
+            if session["backend"] == "protocol" and worker.permission:
+                # Persistent protocols may only announce the policy at initialization.
+                emit("permission", worker.permission)
             answer = await worker.run(session, prompt, emit)
             if not isinstance(answer, str) or len(answer) > 500000:
                 raise PortError("Invalid or oversized provider answer")
@@ -221,8 +235,13 @@ class Port:
                 session["backend"] == "exec" and session["provider"] == "codex" and not worker.codex
             ):
                 native_id = self.store.get(sid)["native_id"]
-                if usage := await asyncio.to_thread(context.lookup, session["provider"], native_id):
+                usage, permission = await asyncio.to_thread(
+                    context.turn_metadata, session["provider"], native_id, started if auto else None
+                )
+                if usage:
                     emit("context", usage)
+                if not observed:
+                    emit("permission", permission)
             keep = (
                 session["backend"] != "exec"
                 and worker.pid is not None
@@ -314,7 +333,12 @@ class Port:
             if item.status != "saved" or item.cwd != session["cwd"]:
                 raise PortError("Native session is open, unverifiable or has changed workspace")
         self.store.start(
-            sid, number, prompt, effort=effort or session.get("effort"), operation=operation
+            sid,
+            number,
+            prompt,
+            effort=effort or session.get("effort"),
+            operation=operation,
+            permission_mode=session.get("permission_mode"),
         )
         task = asyncio.create_task(self.drive(session, number, prompt))
         self.tasks[sid] = task
@@ -527,8 +551,19 @@ class Port:
             if item.ref in self.posting:
                 raise PortError("A live message to this session is already in progress")
             if op == "adopt":
+                if (mode := args.get("permission_mode")) is not None:
+                    validated = await validate_options(
+                        item.provider,
+                        select_backend(item.provider, args.get("backend")),
+                        None,
+                        self.children,
+                        {"permission_mode": mode},
+                    )
+                    options = {**(options or {}), **validated}
                 if owner:
                     row = self.store.get(owner)
+                    if mode is not None and mode != row.get("permission_mode"):
+                        raise PortError("Existing session uses a different permission_mode")
                     if args.get("backend") not in (None, row["backend"]):
                         raise PortError("Existing session uses a different backend")
                     if args.get("mcp") is not None and options["mcp"] != row.get("mcp", []):

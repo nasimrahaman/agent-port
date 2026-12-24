@@ -46,6 +46,7 @@ def session_options(provider, backend):
         options.extend(
             [
                 "effort",
+                "permission_mode",
                 "instructions",
                 "skills",
                 "skill_mode",
@@ -77,6 +78,9 @@ def capabilities():
                     "resume": provider != "echo",
                     "steer": False,
                     "session_options": session_options(provider, backend),
+                    "permission_modes": list(ADAPTERS[provider].permission_modes)
+                    if provider in ADAPTERS
+                    else [],
                     "effort_levels": list(EFFORTS.get(provider, ())),
                     "turn_effort": provider in EFFORTS and backend != "pty",
                     "context": provider != "echo",

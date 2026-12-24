@@ -72,10 +72,6 @@ def parser():
     )
     new.add_argument("--effort", help="default reasoning effort, subject to model support")
     new.add_argument(
-        "--permission-mode",
-        help="agy execution mode (default, workspace, accept-edits, auto, plan, bypass)",
-    )
-    new.add_argument(
         "--sandbox", action="store_true", default=None, help="enable agy terminal sandbox"
     )
     new.add_argument(
@@ -146,7 +142,7 @@ def parser():
     overview.add_argument(
         "--attention",
         action="store_true",
-        help="only blockers, input requests, failures, interruptions and permission denials",
+        help="only blockers, input requests, failures, interruptions, permission denials and fallbacks",
     )
     overview.add_argument("--provider", choices=PROVIDERS)
     overview.add_argument("-C", "--cwd", help="restrict to this directory and its descendants")
@@ -188,6 +184,10 @@ def parser():
     adopt.add_argument("-n", "--name")
     for p in (new, adopt):
         p.add_argument("--backend", choices=BACKENDS, help="execution mode for this session")
+        p.add_argument(
+            "--permission-mode",
+            help="default or auto (provider-native review). agy also supports workspace, accept-edits, plan and bypass",
+        )
         p.add_argument(
             "--mcp",
             action="append",
@@ -383,6 +383,10 @@ def print_overview(page, as_json):
             print(f"    prompt  {row['prompt']}")
         if row.get("context"):
             print(f"    context {describe_context(row['context'])}")
+        if mode := row.get("effective_permission_mode"):
+            print(f"    permissions  requested {row['permission_mode']}, effective {mode}")
+            if reason := row.get("permission_fallback"):
+                print(f"    fallback  {reason}")
         if progress := row.get("report"):
             print(f"    reported {progress['state']}  {progress['summary']}")
         if latest := row.get("latest"):
@@ -536,6 +540,7 @@ def execute(a):
         row = client.adopt(
             a.session,
             name=a.name,
+            permission_mode=a.permission_mode,
             backend=a.backend,
             skills=a.skills,
             skill_mode=a.skill_mode,
@@ -620,6 +625,11 @@ def execute(a):
                 turn_id=a.turn_id,
                 after=a.after,
             )
+        if not a.json and result.get("permission_mode") == "auto":
+            if reason := result.get("permission_fallback"):
+                print(f"agp: {reason}", file=sys.stderr)
+            elif result.get("effective_permission_mode") == "unknown":
+                print("agp: Could not verify auto permission mode.", file=sys.stderr)
         if a.json:
             output(result, True)
         elif result["status"] != "completed":

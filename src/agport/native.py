@@ -310,11 +310,16 @@ def message(item, row):
     return None
 
 
-def timestamp(item, row):
+def record_time(row):
     try:
         return datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
     except (KeyError, ValueError, AttributeError, OSError, OverflowError):
-        return item.updated
+        return None
+
+
+def timestamp(item, row):
+    at = record_time(row)
+    return item.updated if at is None else at
 
 
 def inspect(item, *, after=None, limit=30):

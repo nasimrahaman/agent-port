@@ -330,5 +330,6 @@ class Options(PortTestCase):
         with sqlite3.connect(self.home / "port.db") as db:
             db.execute("DROP TABLE session_options")
             db.execute("ALTER TABLE turns DROP COLUMN effort")
+            db.execute("ALTER TABLE turns DROP COLUMN permissions")
         self.assertEqual(self.client.wait(s.id)["answer"], "before")
         self.assertEqual(self.client.create("echo", max_children=0)["max_children"], 0)

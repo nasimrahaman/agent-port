@@ -148,6 +148,14 @@ if pty:
     interactive(option("--prompt-interactive"))
     sys.exit(0)
 
+if os.getenv("AGP_FIXTURE_AGY_FALLBACK") and option("--mode") == "auto":
+    print(
+        "warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces "
+        "(private-diagnostic); continuing in the default mode.",
+        file=sys.stderr,
+    )
+    print("x" * 9000, file=sys.stderr, flush=True)
+
 emit(
     "init",
     model=option("--model"),

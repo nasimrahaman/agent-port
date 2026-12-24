@@ -4,7 +4,7 @@ import asyncio
 import io
 import time
 
-from . import native
+from . import native, permissions
 from .common import PortError
 
 TAIL = 256 * 1024
@@ -101,27 +101,38 @@ def from_record(item, row):
 
 
 def transcript(item, uuid=None):
+    return _metadata(item, uuid, None)[0]
+
+
+def _metadata(item, uuid, since):
     if item.provider == "agy":
         from .agy_native import context_usage
 
-        return context_usage(item)
+        return context_usage(item), None
     window, _ = tail(item)
-    latest = None
+    latest = mode = None
     if window:
         for _, _, row in native.records(window):
             if uuid and row.get("uuid") != uuid:
                 continue
             latest = from_record(item, row) or latest
-    return latest
+            if since is not None:
+                mode = permissions.from_record(item, row, since, mode)
+    return latest, mode
 
 
 def lookup(provider, native_id, uuid=None):
+    return turn_metadata(provider, native_id, None, uuid=uuid)[0]
+
+
+def turn_metadata(provider, native_id, since, *, uuid=None):
+    """Use the same bounded transcript read for usage and current-turn evidence."""
     if not native_id or not native.UUID.fullmatch(native_id):
-        return None
+        return None, None
     try:
-        return transcript(native.resolve(provider + ":" + native_id), uuid)
+        return _metadata(native.resolve(provider + ":" + native_id), uuid, since)
     except (OSError, PortError):
-        return None
+        return None, None
 
 
 async def fill_missing(rows):

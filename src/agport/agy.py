@@ -13,7 +13,6 @@ from .common import PortError, ProviderInterrupted, home
 from .config import private_file
 from .providers import receive, write, write_config
 
-MODES = ("default", "workspace", "accept-edits", "auto", "plan", "bypass")
 TOOL_PERMISSIONS = ("request-review", "strict", "proceed-in-sandbox", "always-proceed")
 COUNTERS = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")
 DENIAL = re.compile(
@@ -58,8 +57,6 @@ def check_bypass(options):
 
 
 def validate(options, parent):
-    if options.get("permission_mode", "default") not in MODES:
-        raise PortError("Invalid agy permission_mode")
     if options.get("tool_permission", "request-review") not in TOOL_PERMISSIONS:
         raise PortError("Invalid agy tool_permission")
     if "sandbox" in options and type(options["sandbox"]) is not bool:
@@ -72,7 +69,6 @@ def validate(options, parent):
             raise PortError(f"{key} must contain permission rules")
     if parent:
         for key in (
-            "permission_mode",
             "sandbox",
             "tool_permission",
             "allowed_tools",
@@ -210,6 +206,7 @@ async def turn(worker, session, prompt, emit):
             emit("native", native)
             conversation = native
         if kind == "init":
+            emit("permission", worker.permission)
             # Never persist tool definitions, only their names.
             info = {
                 k: data[k]

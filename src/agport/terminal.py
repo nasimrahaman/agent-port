@@ -17,6 +17,7 @@ import tty
 from contextlib import suppress
 from pathlib import Path
 
+from . import permissions
 from .common import PortError, ProviderInterrupted, home
 
 # Keep the latest screen changes for a human joining mid-turn. Raw terminal
@@ -34,6 +35,7 @@ def report(path, payload):
         result = {
             "native": payload["session_id"],
             "answer": payload.get("last_assistant_message"),
+            "permission_mode": payload.get("permission_mode"),
         }
         if payload["hook_event_name"] == "StopFailure":
             result["error"] = (
@@ -200,6 +202,8 @@ class Terminal:
         native = self.agy.finish() if self.agy else None
         if result.get("native") and result["native"] != native:
             emit("native", result["native"])
+        if "permission_mode" in result:
+            emit("permission", permissions.claude(result["permission_mode"]))
         if result.get("interrupted"):
             raise ProviderInterrupted("Interactive turn interrupted")
         if result.get("error"):

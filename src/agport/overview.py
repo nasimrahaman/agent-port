@@ -47,7 +47,15 @@ def managed_summary(store, row):
         "state": row["status"],
         "basis": "turn",
     }
-    for field in ("name", "parent", "context", "operation", "permission_mode"):
+    for field in (
+        "name",
+        "parent",
+        "context",
+        "operation",
+        "permission_mode",
+        "effective_permission_mode",
+        "permission_fallback",
+    ):
         if row.get(field):
             result[field] = row[field]
     if not number:
@@ -84,6 +92,8 @@ def managed_summary(store, row):
             state == "done" and row["status"] == "completed"
         ):
             result.update(state=state, basis="report")
+    if row.get("permission_fallback"):
+        result["attention"] = "permission_fallback"
     if "denied" in recent:
         result["denied"] = preview(recent["denied"]["text"], 80)
         result["attention"] = "denied"
