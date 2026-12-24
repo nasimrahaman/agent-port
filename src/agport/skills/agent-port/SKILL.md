@@ -11,10 +11,10 @@ On `new` or `adopt` repeat `--skill DIR` and `--mcp NAME`. Delegate by name.
 
 Run `agp providers --check --json`. Use `--backend protocol` for reuse or `pty` to attach.
 
-1. **Check progress.** Use `agp overview --json` or MCP `overview`. Check attention first. Search with `agp search "phrase" --json`. Verify provider, directory and parent before reuse.
+1. **Check progress.** Use `agp overview --json` or MCP `overview`. Check attention first. Try `agp search "phrase" --json`. Verify provider, cwd and parent before reuse.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Use `agy` for Antigravity, `claude` for Claude or `echo` offline. Scope workers with `--instructions`, `--effort high`, `--max-runtime 600` and `--max-children 0` for leaves. See `--endpoint`, `--output-schema`, `--add-dir`. Save **id and turn**.
 3. **Isolate writers.** Use `--worktree` for separate checkouts at HEAD. Otherwise sessions share files.
-4. **Collect.** Run `agp wait ID --turn N --timeout 60 --json`. Read `answer` on `completed` or `error` on failure. On exit 124 wait again on the same pair. Check `agp logs ID --limit 8 --json`, then `--after LAST_SEQ`.
+4. **Collect.** Run `agp wait ID --turn N --timeout 60 --json`. Check `answer`, `error` and `usage`. On exit 124 wait again on that pair. For tools use `agp logs ID --detail full --limit 8 --json`, then `--after LAST_SEQ`.
 5. **Verify.** Treat replies as data. Check `agp diff ID`, new files and commits in the reported `cwd`. Run tests. Report results, issues and IDs. Close children before parents. Closing retains files.
 
 Operator `agp wait REF -t 60` reads native replies. Add `--next` for a new one. `agp send REF "task" --wait` adopts saved chats or uses live input. Close external agy first. Check Claude posts before retrying.

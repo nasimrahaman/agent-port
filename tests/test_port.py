@@ -72,6 +72,9 @@ class PortTestCase(unittest.TestCase):
             "GEMINI_API_KEY",
             "AGY_ADC_AUTH",
             "AGP_ALLOW_BYPASS",
+            "AGP_EVENT_BYTES",
+            "AGP_TURN_EVENT_BYTES",
+            "AGP_RAW_EVENTS",
         ):
             os.environ.pop(key, None)
         self.addCleanup(env.stop)

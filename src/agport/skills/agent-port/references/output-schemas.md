@@ -50,17 +50,57 @@ The stable `id` survives closing. A name can be reused. `turn` starts at 0 befor
 
 `show` includes configured `effort`, `instructions`, `skills`, `skill_mode`, `output_schema`, `max_runtime`, `max_children` and `add_dirs` at the top level. Each `skills` entry has a `name`, `description` and absolute directory `path`. The session's `skill_mode` is `native` or `mcp` when skills are assigned. These settings are omitted from `ls`. A turn's `effort` is the requested override or session default, null for provider choice. For completed schema turns, `output` contains the validated object and `answer` its JSON text. Python `Session.wait` returns the text and `Client.wait` returns the record.
 
-Antigravity turns expose per-turn `usage` when available. `usage` events also carry provider `cumulative` totals. `tool_output` records completion metadata and omits tool payloads.
+Managed Claude, Codex and Antigravity turns expose `usage` when the provider supplies counters. Use this aggregate for one turn, even if a steering request caused multiple model calls. Absent fields are unknown. See the usage fields below.
 
 Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wait can also return `queued` or `running`, with null answer, error and finish time. Repeat on the same pair. The managed journal's `completed` event may have empty text. Use `wait` to retrieve the answer.
 
 For a corrected turn, `steers` is an array of `{seq, delivery}` records. A `steer` event holds the correction text. Its `seq` appears as the text of the corresponding `steer_delivered`, `steer_rejected` or `steer_unconfirmed` event. Until then delivery is `pending`. A `queued` event records a reservation. The `prompt` event marks actual dispatch.
+
+## Managed events, version 1
+
+`logs`, read-only `attach`, Python `Session.events()` and MCP `events` default to `summary`. Each event has this shape.
 
 ```json
 [{"seq": 42, "session": "abc123def456", "turn": 1, "at": 1750000000.25, "kind": "message", "text": "hello"}]
 ```
 
 Event kinds include `created`, `adopted`, `prompt`, `native`, `effort_default` (Codex resume settings), `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
+
+Use `--detail full` or `detail="full"` for structured events. Each row keeps the envelope and adds `data.version`, currently `1`. Structured rows can have empty `text`. Summary tool names and Antigravity's metadata-only `tool_output` give way to the richer events. Old journals keep their original events and cursors. Sequence numbers can have gaps. Keep a cursor per session and view. Read `logs --after 0` to start at the beginning.
+
+```jsonl
+{"seq":43,"session":"abc123def456","turn":1,"at":1750000001,"kind":"tool_call","text":"","data":{"version":1,"call_id":"c1","name":"Bash","kind":"shell","input":{"command":"pytest -q"}}}
+{"seq":45,"session":"abc123def456","turn":1,"at":1750000002,"kind":"tool_output","text":"","data":{"version":1,"call_id":"c1","output":"1 failed","is_error":true,"exit_code":1}}
+```
+
+| Event `kind` | Fields in `data` besides `version` |
+| --- | --- |
+| `prompt`, `message` | `role` (`user` or `assistant`) and `text`. |
+| `tool_call` | `call_id`, provider `name`, optional MCP `server`, `input` (JSON value) and `kind` (`shell`, `read`, `write`, `edit`, `search`, `web`, `mcp`, `agent` or `other`). |
+| `tool_output_delta` | `call_id` and an `output` fragment. Codex protocol can emit these while a tool runs. Deltas may be incomplete. |
+| `tool_output` | `call_id`, final `output` (JSON value or null), `is_error` and optional `exit_code` and `error`. Use the final output in preference to concatenating deltas. |
+| `file_change` | `call_id`, `path`, `change` (`add`, `update` or `delete`) and optional provider `diff`. A successful edit or write can supply the path when no patch is available. Verify the working tree with `diff`. |
+| `plan`, `todo` | `items` in provider format. Claude `TodoWrite` and Antigravity `update_steps` also include `call_id`. |
+| `usage` | `scope` is `model` for a reported model call or `turn` for the aggregate. See below. |
+| `truncated` | `truncated: true` and `reason: "turn_limit"`. Further detail for this turn is omitted. |
+
+Match calls and results by `(session, turn, call_id)`. IDs can repeat across turns. `parent_call_id` links nested activity to the parent tool where reported. A provider may supply both halves at completion. Interrupted calls may lack a result. PTY hooks, native `inspect` and pre-upgrade rows have no reconstructed tool payloads.
+
+Providers can omit details. For example, Antigravity can return a byte count for `read_file` and only a path for `edit_file`. Codex exec can report a file change without a diff. Use `agp diff ID` to verify tracked changes.
+
+### Usage fields
+
+Use `wait --json` or `Client.wait` for the turn's `usage`. Never add model events to the turn aggregate. Available fields include `model`, `input_tokens`, `output_tokens`, `cached_tokens`, `cache_write_tokens`, `reasoning_tokens`, `total_tokens`, `num_turns` and `cost_usd`. Cache and reasoning counts can overlap other counters depending on the provider. Use `context` for window occupancy.
+
+- Claude model events are marked `partial` because streamed messages can carry preliminary token counts. The turn uses result counters and differences in reported cumulative cost.
+- Codex protocol reports individual requests and cumulative totals. Exec can supply only totals. AGP subtracts the previous turn's counters across restarts. A missing baseline after adoption or interruption can yield `partial: true` with only observed counts.
+- Antigravity retains `cache_read_tokens`, `thinking_tokens` and `duration_seconds` on the turn. Full usage events also expose `cached_tokens`. Antigravity falls back to observed steps if earlier counters are unavailable. Some usage events retain `cumulative` in their legacy JSON `text` for resumption. Read `data` for the current scope.
+
+### Size and privacy
+
+Tool input and output are untrusted and may contain sensitive text. The local plaintext journal stores normalized detail even when reading summaries. The daemon defaults to 64 KiB per detail payload (`AGP_EVENT_BYTES`) and 1 MiB per turn (`AGP_TURN_EVENT_BYTES`). Zero for the turn limit disables tool payload storage. Summary records and aggregate usage are independent of this budget.
+
+`AGP_RAW_EVENTS=1` requests a redacted `raw` source event, block or tool object where supported. Raw data is dropped first. `data.truncated: true` means a field may be missing or replaced by a text preview. Treat previews as incomplete, including any JSON fragments. A turn-level marker stops further detail. Existing redaction cannot detect arbitrary secrets in files or tool output.
 
 ## Permission modes
 

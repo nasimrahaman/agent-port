@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS turns (
 );
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY, session TEXT REFERENCES sessions(id), turn INTEGER,
-    at REAL NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL
+    at REAL NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT, visibility TEXT
 );
 CREATE INDEX IF NOT EXISTS history ON events(session, seq);
 CREATE INDEX IF NOT EXISTS turn_usage ON events(session, turn, seq) WHERE kind='usage';
@@ -110,6 +110,11 @@ class Store:
             self.db.execute("ALTER TABLE turns ADD COLUMN context TEXT")
         if "permissions" not in columns:
             self.db.execute("ALTER TABLE turns ADD COLUMN permissions TEXT")
+        # NULL visibility keeps legacy rows and lifecycle events in both views.
+        columns = {r["name"] for r in self.db.execute("PRAGMA table_info(events)")}
+        for column in ("data", "visibility"):
+            if column not in columns:
+                self.db.execute(f"ALTER TABLE events ADD COLUMN {column} TEXT")
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS measured ON turns(session, turn) WHERE context IS NOT NULL"
         )
@@ -149,10 +154,10 @@ class Store:
             if name := json.loads(row[0]).get("api_key_env"):
                 yield name
 
-    def log(self, sid, number, kind, text):
+    def log(self, sid, number, kind, text, *, data=None, visibility=None):
         return self.db.execute(
-            "INSERT INTO events(session,turn,at,kind,text) VALUES(?,?,?,?,?)",
-            (sid, number, time.time(), kind, text),
+            "INSERT INTO events(session,turn,at,kind,text,data,visibility) VALUES(?,?,?,?,?,?,?)",
+            (sid, number, time.time(), kind, text, data, visibility),
         ).lastrowid
 
     def create(
@@ -207,10 +212,15 @@ class Store:
             is not None
         )
 
-    def usage_totals(self, sid):
+    def usage_totals(self, sid, *, turn=None):
+        # Antigravity can recover from older baselines using its turn count.
+        # Other providers need the immediately preceding turn's report.
+        condition = "" if turn is None else " AND turn=?"
         row = self.db.execute(
-            "SELECT text FROM events WHERE session=? AND kind='usage' ORDER BY seq DESC LIMIT 1",
-            (sid,),
+            "SELECT text FROM events WHERE session=? AND kind='usage' AND text!=''"
+            + condition
+            + " ORDER BY seq DESC LIMIT 1",
+            (sid,) if turn is None else (sid, turn),
         ).fetchone()
         return json.loads(row[0]).get("cumulative", {}) if row else {}
 
@@ -289,7 +299,7 @@ class Store:
                 (json.dumps({**usage, "turn": number}), sid, number),
             )
 
-    def emit(self, sid, number, kind, text):
+    def emit(self, sid, number, kind, text, *, data=None, visibility=None):
         with self.db:
             if kind == "native":
                 self.db.execute("UPDATE sessions SET native_id=? WHERE id=?", (text, sid))
@@ -297,7 +307,7 @@ class Store:
                 self.db.execute(
                     "UPDATE turns SET permissions=? WHERE session=? AND turn=?", (text, sid, number)
                 )
-            return self.log(sid, number, kind, text)
+            return self.log(sid, number, kind, text, data=data, visibility=visibility)
 
     def steers(self, sid, number):
         states = {}
@@ -327,7 +337,7 @@ class Store:
     def turn(self, sid, number):
         row = self.db.execute(
             "SELECT t.*, (SELECT text FROM events WHERE session=t.session AND turn=t.turn "
-            "AND kind='usage' ORDER BY seq DESC LIMIT 1) AS usage "
+            "AND kind='usage' AND text!='' ORDER BY seq DESC LIMIT 1) AS usage "
             "FROM turns t WHERE session=? AND turn=?",
             (sid, number),
         ).fetchone()
@@ -350,7 +360,7 @@ class Store:
         ).fetchone()
         events = self.db.execute(
             "SELECT turn, kind, at, substr(text,1,4096) AS text FROM events "
-            "WHERE session=? ORDER BY seq DESC",
+            "WHERE session=? AND (visibility IS NULL OR visibility='summary') ORDER BY seq DESC",
             (sid,),
         )
         recent = {}
@@ -364,17 +374,44 @@ class Store:
                 recent.setdefault(kind, event)
         return turn, recent
 
-    def events(self, sid, after, limit, tail=False):
+    def events(self, sid, after, limit, tail=False, detail="summary"):
+        if detail not in ("summary", "full"):
+            raise PortError("Expected detail=summary or full")
         order = "DESC" if tail else "ASC"
+        fields = "seq,session,turn,at,kind,text"
+        if detail == "full":
+            fields += ",data"
         rows = self.db.execute(
-            f"SELECT * FROM events WHERE session=? AND seq>? ORDER BY seq {order} LIMIT ?",
-            (sid, after, limit),
+            f"SELECT {fields} FROM events WHERE session=? AND seq>? "
+            f"AND (visibility IS NULL OR visibility=?) ORDER BY seq {order} LIMIT ?",
+            (sid, after, detail, limit),
         )
         result = []
         size = 0
         for row in rows:
-            size += len(row["text"])
+            event = dict(row)
+            size += len(event["text"])
+            if detail == "full":
+                data = {"version": 1}
+                if event["data"]:
+                    size += len(event["data"])
+                    data.update(json.loads(event["data"]))
+                if event["kind"] in ("message", "prompt"):
+                    data.update(
+                        role="assistant" if event["kind"] == "message" else "user",
+                        text=event["text"],
+                    )
+                    size += len(event["text"])
+                elif event["kind"] == "usage" and event["text"]:
+                    usage = json.loads(event["text"])
+                    usage.pop("cumulative", None)
+                    if "cache_read_tokens" in usage:
+                        usage.setdefault("cached_tokens", usage["cache_read_tokens"])
+                    if "thinking_tokens" in usage:
+                        usage.setdefault("reasoning_tokens", usage["thinking_tokens"])
+                    data.update(scope="turn", **usage)
+                event["data"] = data
             if result and size > 1_000_000:
                 break
-            result.append(dict(row))
+            result.append(event)
         return result[::-1] if tail else result

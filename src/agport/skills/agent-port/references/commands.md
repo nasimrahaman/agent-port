@@ -39,6 +39,7 @@ agp close "$id"
 | `agp send ID "review" --queue --turn 1 --json` | `queue(session=ID, prompt="review", turn=1)` | Reserve a separate turn after running work succeeds. Wait on the returned number. |
 | `agp wait ID --turn 2 -t 15 --json` | `wait(session=ID, turn=2, timeout=15)` | Retrieve that turn. Repeat MCP waits while running or queued. |
 | `agp logs ID --after 0 --limit 8 --json` | `events(session=ID, after=0, limit=8)` | Read forward from a sequence number. Only CLI logs default to the tail. |
+| `agp logs ID --detail full --json` | `events(session=ID, detail="full")` | Inspect bounded tool inputs, outputs, file changes and usage. Python exposes `Session(ID).events(detail="full")`. |
 | `agp diff ID` | `diff(session=ID)` | Read Git status and tracked edits. |
 | `agp interrupt ID` | `interrupt(session=ID)` | Cancel the current turn. Add `--tree` or `tree=true` to include descendants. |
 | `agp close ID` | `close(session=ID)` | Archive a stopped session after closing children. |
@@ -51,7 +52,7 @@ MCP examples use named arguments. Send a JSON object such as `{"session":"abc123
 - Read a multiline prompt with `agp new claude -p -` or `agp send ID -` from stdin. Prompts must contain non-whitespace text and fit in 250,000 characters.
 - For managed IDs or names, `send`, `steer` and `queue` accept a `turn` guard that must match the running turn. Python `session.send(text, new_turn=True)` requires idle. `session.steer("focus on X", turn=1)` and `session.queue("review", turn=1)` return receipts and set the target of `session.wait()`. Use `Client().wait(session.id, turn=1)` to read delivery status. A valid effort override requires a separate turn.
 - Use `--wait` on managed `new` or `send` to print the answer, or the turn record with `--json`. For long jobs, dispatch with `--json` first and save the returned ID and turn before calling `wait`. A timeout alone gives no structured session ID.
-- `agp attach ID --after SEQ --json` follows events across turns. Ctrl-C detaches. Prefer bounded reads in automation.
+- `agp attach ID --after SEQ --json` follows events across turns. Add `--detail full` to see live output deltas when available. Ctrl-C detaches. Prefer bounded reads in automation.
 - For operators, `agp ls` and Python `Client().list(native=True)` also include open native sessions. Add `-a` or `--all` to either CLI listing to include closed managed sessions. MCP `list(all=true)` includes open and closed managed sessions. Managed agents can only list descendants.
 
 ## Session settings

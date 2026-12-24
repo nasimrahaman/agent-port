@@ -16,6 +16,7 @@ from . import __version__, context, permissions, session_skills
 from .adapters import ADAPTERS
 from .common import MAX_FRAME, PortError, frame, home, select_backend
 from .endpoints import Endpoints
+from .event_mapping import CODEX_METHODS
 from .steering import claude_input, codex_input
 
 
@@ -318,6 +319,7 @@ async def claude_events(proc, channel, emit):
                 yield held
                 return
         kind = event.get("type")
+        emit.events.claude(event)
         if kind == "result":
             for denial in event.get("permission_denials", []):
                 emit("denied", denial.get("tool_name", "unknown"))
@@ -392,7 +394,7 @@ async def claude(
                     emit("context", measurement)
             for block in event["message"]["content"]:
                 if block["type"] == "text":
-                    emit("message", block["text"])
+                    emit("message", block["text"], parent=event.get("parent_tool_use_id"))
                 elif block["type"] == "tool_use":
                     emit("tool", block["name"])
         elif kind == "result":
@@ -437,6 +439,7 @@ async def codex_exec(proc, prompt, emit, permission_mode):
     answer = ""
     while True:
         event = await receive(proc)
+        emit.events.codex(event)
         kind = event.get("type")
         if kind == "thread.started":
             emit("native", event["thread_id"])
@@ -503,8 +506,7 @@ class Codex:
                 # A fast turn can produce events before the start response.
                 if method in ("turn/start", "thread/compact/start") and msg.get("method") in (
                     "turn/started",
-                    "thread/tokenUsage/updated",
-                    "item/completed",
+                    *CODEX_METHODS,
                     "turn/completed",
                 ):
                     self.early.append(msg)
@@ -668,6 +670,7 @@ class Codex:
         return result["turn"]["id"]
 
     async def follow(self, thread, turn_id, *, compact=False, channel=None, permission_mode=None):
+        self.emit.accounting.model = self.model or self.emit.accounting.model
         answer = ""
         confirmed = measured = False
         while True:
@@ -679,6 +682,8 @@ class Codex:
             params = msg.get("params", {})
             if params.get("threadId") != thread:
                 continue
+            if params.get("turnId") == turn_id and msg["method"] in CODEX_METHODS:
+                self.emit.events.codex(msg)
             if (
                 msg.get("method") == "thread/tokenUsage/updated"
                 and params.get("turnId") == turn_id
@@ -710,6 +715,8 @@ class Codex:
                         permissions.check_command(item, permission_mode, self.emit)
             if msg["method"] == "turn/completed" and params["turn"]["id"] == turn_id:
                 turn = params["turn"]
+                if not self.emit.accounting.cumulative:
+                    self.emit.accounting.codex(turn.get("usage"))
                 if turn["status"] != "completed":
                     raise PortError((turn.get("error") or {}).get("message") or turn["status"])
                 if compact:
@@ -934,6 +941,9 @@ class Worker:
                     raise PortError(f"{e}: {tail.decode(errors='replace').strip()}") from e
             raise
         finally:
+            if self.codex:
+                # The persistent transport must not keep per-turn tool state alive.
+                self.codex.emit = None
             if channel:
                 channel.close()
                 self.steering = None

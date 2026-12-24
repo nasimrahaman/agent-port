@@ -444,11 +444,15 @@ class Session:
             raise TurnError(result)
         return result["answer"]
 
-    def events(self, *, after=0, follow=False):
+    def events(self, *, after=0, follow=False, detail="summary"):
         """Yield journal entries. With follow=True stay attached across turns until close."""
         while True:
             page = self.client.call(
-                "events", session=self.id, after=after, timeout=LONG_POLL if follow else 0
+                "events",
+                session=self.id,
+                after=after,
+                timeout=LONG_POLL if follow else 0,
+                detail=detail,
             )
             for event in page:
                 yield event
