@@ -15,6 +15,7 @@ class Adapter:
     base_url: str
     backends: tuple[str, ...] = BACKENDS
     options: tuple[str, ...] = ()
+    permission_modes: tuple[str, ...] = ("default", "auto")
     compact: bool = True
     launch_effort: bool = True
 
@@ -64,9 +65,12 @@ class Codex(Adapter):
 class Antigravity(Adapter):
     def observe_stderr(self, worker, data):
         from .agy import DENIAL
+        from .permissions import agy_fallback
 
         if DENIAL.search(data.decode(errors="replace")):
             worker.permission_denied = True
+        if not worker.permission:
+            worker.permission = agy_fallback(data)
 
     def command(self, session, spec, server, hint, effort, schema_path, prompt):
         from .agy import command
@@ -76,7 +80,11 @@ class Antigravity(Adapter):
     async def turn(self, worker, session, prompt, emit):
         from .agy import turn
 
-        return await turn(worker, session, prompt, emit)
+        try:
+            return await turn(worker, session, prompt, emit)
+        finally:
+            # stderr may arrive after init or be the only signal on failure.
+            emit("permission", worker.permission)
 
 
 ADAPTERS = {
@@ -105,8 +113,8 @@ ADAPTERS = {
         "GEMINI_API_KEY",
         "GOOGLE_GEMINI_BASE_URL",
         compact=False,
+        permission_modes=("default", "workspace", "accept-edits", "auto", "plan", "bypass"),
         options=(
-            "permission_mode",
             "sandbox",
             "allowed_tools",
             "disallowed_tools",

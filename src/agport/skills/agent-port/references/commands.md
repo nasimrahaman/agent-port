@@ -66,6 +66,7 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | CLI | Python and MCP | Meaning |
 | --- | --- | --- |
 | `--effort high` | `effort="high"` | Session default on creation. On `send`, override only that turn by managed ID or name on `exec` or `protocol`. |
+| `--permission-mode default` | `permission_mode="default"` | Use the provider's settings. Omit for automatic review on Codex, Claude and agy. Applies to operator `new` or `adopt`. |
 | `--instructions TEXT` | `instructions="Review only."` | Append standing instructions at provider startup, including resumes. Keep task input in `prompt`. |
 | `--skill DIR` | `skills=["./skills/review"]` | Assign a skill on `new` or `adopt`. Repeat for more. Children can pass along selected names. |
 | `--skill-mode mcp` | `skill_mode="mcp"` | Select AGP's compatibility reader. The default for new assignments is `native`. |
@@ -79,6 +80,14 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--base-url https://gateway.example/v1 --api-key-env MY_KEY` | `base_url="https://gateway.example/v1", api_key_env="MY_KEY"` | Operator only. Use a daemon variable name or `--api-key-file PATH` (`api_key_file`) instead of a named profile. Never paste a key value. |
 
 Codex, Claude and Antigravity accept provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
+
+## Automatic review
+
+`new`, `adopt` and automatic adoption of saved sessions request `auto` by default. Check `default_permission_mode` and `permission_modes` under the backend in `providers`. Same-provider children inherit the mode. Cross-provider children start in `auto`. Injected agents cannot change it.
+
+Codex auto requests workspace-write with on-request approvals and automatic review. Claude and agy request their native auto modes. Review can deny actions. To respect provider settings such as a read-only Codex profile, use `agp new codex --permission-mode default`, `Session.create("codex", permission_mode="default")` or standalone MCP `new` or `adopt` with `permission_mode="default"`. Adoption needs `agp mcp --native`.
+
+Read `effective_permission_mode` on the turn. Only `auto` confirms automatic review. If the provider fell back, read `permission_fallback` and check the result before taking further action. A missing signal gives `unknown`.
 
 ## Named MCP servers
 

@@ -5,7 +5,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .common import DEFAULT_BACKENDS, PortError, select_backend
+from .adapters import ADAPTERS
+from .common import DEFAULT_BACKENDS, DEFAULT_PERMISSION_MODE, PortError, select_backend
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -22,7 +23,8 @@ CREATE TABLE IF NOT EXISTS session_options (
 CREATE TABLE IF NOT EXISTS turns (
     session TEXT REFERENCES sessions(id), turn INTEGER, prompt TEXT NOT NULL,
     status TEXT NOT NULL, answer TEXT, error TEXT, started REAL NOT NULL, finished REAL,
-    effort TEXT, operation TEXT NOT NULL DEFAULT 'send', context TEXT, PRIMARY KEY (session, turn)
+    effort TEXT, operation TEXT NOT NULL DEFAULT 'send', context TEXT, permissions TEXT,
+    PRIMARY KEY (session, turn)
 );
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY, session TEXT REFERENCES sessions(id), turn INTEGER,
@@ -43,6 +45,7 @@ CREATE VIEW IF NOT EXISTS overview AS
 SUMMARY = """
     SELECT o.*,
         (SELECT operation FROM turns WHERE session=o.id ORDER BY turn DESC LIMIT 1) AS operation,
+        (SELECT permissions FROM turns WHERE session=o.id ORDER BY turn DESC LIMIT 1) AS permissions,
         (SELECT context FROM turns WHERE session=o.id AND context IS NOT NULL
          ORDER BY turn DESC LIMIT 1) AS context
     FROM overview o
@@ -51,12 +54,30 @@ SUMMARY = """
 
 def decode(row):
     result = dict(row)
+    if permissions := result.pop("permissions", None):
+        result.update(json.loads(permissions))
     if result.get("context"):
         result["context"] = json.loads(result["context"])
     else:
         result.pop("context", None)
     if result.get("operation") != "compact":
         result.pop("operation", None)
+    return result
+
+
+def session_record(row, settings=None):
+    result = decode(row)
+    if settings:
+        result.update(settings)
+    # Keep instructions and schemas out of lists even for idle sessions.
+    saved = result.pop("settings", None)
+    if saved and (mode := json.loads(saved).get("permission_mode")):
+        result["permission_mode"] = mode
+    if result["provider"] in ADAPTERS and result["closed"] is None:
+        # Older sessions may have no saved mode. Leave historical turn records intact.
+        result.setdefault("permission_mode", DEFAULT_PERMISSION_MODE)
+    if result.get("permission_mode") == "auto":
+        result.setdefault("effective_permission_mode", "unknown")
     return result
 
 
@@ -83,6 +104,8 @@ class Store:
             self.db.execute("ALTER TABLE turns ADD COLUMN operation TEXT NOT NULL DEFAULT 'send'")
         if "context" not in columns:
             self.db.execute("ALTER TABLE turns ADD COLUMN context TEXT")
+        if "permissions" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN permissions TEXT")
         self.db.execute(
             "CREATE INDEX IF NOT EXISTS measured ON turns(session, turn) WHERE context IS NOT NULL"
         )
@@ -105,23 +128,17 @@ class Store:
         if settings.get("skills"):
             # Older assignments granted access to the text reader only.
             settings.setdefault("skill_mode", "mcp")
-        return {**decode(row), **settings}
+        return session_record(row, settings)
 
     def sessions(self, include_closed=False):
         sql = (
             f"SELECT s.*, opt.settings FROM ({SUMMARY}) AS s "
-            "LEFT JOIN session_options opt ON s.provider='agy' AND opt.session=s.id"
+            # The latest turn already includes the requested mode on new journals.
+            "LEFT JOIN session_options opt ON opt.session=s.id AND s.permissions IS NULL"
         )
         if not include_closed:
             sql += " WHERE closed IS NULL"
-        rows = []
-        for record in self.db.execute(sql + " ORDER BY created"):
-            row = decode(record)
-            settings = row.pop("settings")
-            if settings and (mode := json.loads(settings).get("permission_mode")):
-                row["permission_mode"] = mode
-            rows.append(row)
-        return rows
+        return [session_record(row) for row in self.db.execute(sql + " ORDER BY created")]
 
     def key_references(self):
         for row in self.db.execute("SELECT settings FROM session_options"):
@@ -149,6 +166,9 @@ class Store:
         options=None,
     ):
         backend = select_backend(provider, backend)
+        # Pin the choice at registration for new, adopted and implicitly adopted sessions.
+        if provider in ADAPTERS:
+            options = {"permission_mode": DEFAULT_PERMISSION_MODE, **(options or {})}
         with self.db:
             self.db.execute(
                 "INSERT INTO sessions(id,name,parent,provider,model,cwd,branch,created,native_id,backend) "
@@ -203,12 +223,23 @@ class Store:
             self.db.execute("UPDATE sessions SET closed=? WHERE id=?", (time.time(), sid))
             self.log(sid, 0, "closed", "")
 
-    def start(self, sid, number, prompt, *, effort=None, operation="send"):
+    def start(self, sid, number, prompt, *, effort=None, operation="send", permission_mode=None):
+        permissions = {"permission_mode": permission_mode}
+        if permission_mode == "auto":
+            permissions["effective_permission_mode"] = "unknown"
         with self.db:
             self.db.execute(
-                "INSERT INTO turns(session,turn,prompt,status,started,effort,operation) "
-                "VALUES(?,?,?,'running',?,?,?)",
-                (sid, number, prompt, time.time(), effort, operation),
+                "INSERT INTO turns(session,turn,prompt,status,started,effort,operation,permissions) "
+                "VALUES(?,?,?,'running',?,?,?,?)",
+                (
+                    sid,
+                    number,
+                    prompt,
+                    time.time(),
+                    effort,
+                    operation,
+                    json.dumps(permissions) if permission_mode else None,
+                ),
             )
             self.log(sid, number, "prompt", prompt)
 
@@ -223,6 +254,10 @@ class Store:
         with self.db:
             if kind == "native":
                 self.db.execute("UPDATE sessions SET native_id=? WHERE id=?", (text, sid))
+            if kind == "permission":
+                self.db.execute(
+                    "UPDATE turns SET permissions=? WHERE session=? AND turn=?", (text, sid, number)
+                )
             self.log(sid, number, kind, text)
 
     def finish(self, sid, number, status, answer=None, error=None):

@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 from . import session_skills
+from .adapters import ADAPTERS
 from .common import EFFORTS, PortError, session_options
 
 SCHEMA_BYTES = 64 * 1024
@@ -66,6 +67,17 @@ async def validate_options(provider, backend, parent, child_limit, options):
     unsupported = options.keys() - set(session_options(provider, backend))
     if unsupported:
         raise PortError(f"{provider}/{backend} does not support {', '.join(sorted(unsupported))}")
+    if "permission_mode" in options:
+        modes = ADAPTERS[provider].permission_modes
+        if options["permission_mode"] not in modes:
+            raise PortError(f"Invalid {provider} permission_mode. Choose from {', '.join(modes)}")
+    if parent:
+        # A grant belongs to one provider. Never translate another provider's policy.
+        inherited = parent.get("permission_mode") if parent["provider"] == provider else None
+        if options.get("permission_mode", inherited) != inherited:
+            raise PortError("Children cannot change the inherited permission_mode")
+        if inherited is not None:
+            options["permission_mode"] = inherited
     if provider == "agy":
         from .agy import validate
 

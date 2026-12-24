@@ -12,7 +12,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, context, session_skills
+from . import __version__, context, permissions, session_skills
 from .adapters import ADAPTERS
 from .common import MAX_FRAME, PortError, frame, home, select_backend
 from .endpoints import Endpoints
@@ -95,6 +95,8 @@ def claude_command(session, spec, server, hint, effort):
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
     argv = ["claude", *spec.argv]
+    if session.get("permission_mode") == "auto":
+        argv.extend(["--permission-mode", "auto"])
     if backend == "exec":
         argv.append("-p")
     if backend == "protocol":
@@ -145,6 +147,7 @@ def codex_command(session, spec, server, effort, schema_path):
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
     remote = session_skills.native(session) and backend != "protocol"
+    auto = session.get("permission_mode") == "auto"
     if remote or any(s.get("env") or s.get("headers") for s in spec.servers.values()):
         spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
     overrides = []
@@ -179,9 +182,17 @@ def codex_command(session, spec, server, effort, schema_path):
         # Discovery roots are scoped to one app-server process. The CLI and
         # TUI connect only to this worker's server, never the default socket.
         address = "unix://" + str(Path(spec.workspace.name) / "rpc.sock")
-        if backend == "exec":
+        if auto:
+            # Remote clients cannot set approval flags. Configure their private server.
             overrides.extend(
-                ["-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"']
+                [
+                    "-c",
+                    'approval_policy="on-request"',
+                    "-c",
+                    'approvals_reviewer="auto_review"',
+                    "-c",
+                    'sandbox_mode="workspace-write"',
+                ]
             )
         if directories:
             overrides.extend(
@@ -200,10 +211,9 @@ def codex_command(session, spec, server, effort, schema_path):
                 argv.extend(["--effort", effort])
     else:
         argv = ["codex", *overrides]
-        if backend == "exec":
-            argv.extend(["-a", "never", "exec", "--json", "--sandbox", "workspace-write"])
-        else:
-            argv.append("--no-daemon")
+        argv.extend(["exec", "--json"] if backend == "exec" else ["--no-daemon"])
+        if auto:
+            argv.append("--approve-for-me")
         for directory in directories:
             argv.extend(["--add-dir", directory])
     if session["model"]:
@@ -299,6 +309,7 @@ async def claude(proc, prompt, emit, streaming, structured=False, compact=False)
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             emit("native", event["session_id"])
+            emit("permission", permissions.claude(event.get("permissionMode")))
             native_id = event["session_id"]
             model = event.get("model")
         elif (
@@ -480,11 +491,13 @@ class Codex:
 
     async def start(self, session):
         await self.initialize(session)
-        params = {
-            "cwd": session["cwd"],
-            "sandbox": "workspace-write",
-            "approvalPolicy": "never",
-        }
+        params = {"cwd": session["cwd"]}
+        if session.get("permission_mode") == "auto":
+            params.update(
+                sandbox="workspace-write",
+                approvalPolicy="on-request",
+                approvalsReviewer="auto_review",
+            )
         if session["model"]:
             params["model"] = session["model"]
         if session.get("instructions") or session.get("add_dirs"):
@@ -507,6 +520,10 @@ class Codex:
             reply = await self.request("thread/start", params)
         thread = reply["thread"]["id"]
         self.emit("native", thread)
+        self.emit(
+            "permission",
+            permissions.codex(reply.get("approvalPolicy"), reply.get("approvalsReviewer")),
+        )
         self.model = session["model"] or reply.get("model")
         self.default_effort = session.get("effort") or reply.get("reasoningEffort")
         if session.get("add_dirs"):
@@ -697,6 +714,7 @@ class Worker:
         self.workspace = None
         self.totals = {}
         self.permission_denied = False
+        self.permission = None
 
     def reusable(self, session, endpoint):
         if self.pid is None or endpoint != self.endpoint:
@@ -823,7 +841,11 @@ class Worker:
             return await ADAPTERS[session["provider"]].turn(self, session, prompt, emit)
         except (PortError, BrokenPipeError, ConnectionResetError) as e:
             if self.tail and self.proc.stdout and self.proc.stdout.at_eof():
-                raise PortError(f"{e}: {self.tail.decode(errors='replace').strip()}") from e
+                tail = self.tail
+                if session["provider"] == "agy" and self.permission:
+                    tail = permissions.AGY_FALLBACK.sub(b"", tail)
+                if tail.strip():
+                    raise PortError(f"{e}: {tail.decode(errors='replace').strip()}") from e
             raise
 
     async def close(self):

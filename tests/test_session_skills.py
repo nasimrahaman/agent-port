@@ -218,6 +218,42 @@ class SessionSkills(PortTestCase):
                 link.unlink()
                 s.close()
 
+    def test_codex_auto_configures_private_server(self):
+        for backend in ("exec", "pty"):
+            with self.subTest(backend=backend):
+                self.trace.write_text("")
+                s = Session.create(
+                    "codex",
+                    backend=backend,
+                    skills=[self.a],
+                    prompt="hello",
+                )
+                s.wait(timeout=8)
+                s.close()
+                argv = next(a for a in self.recorded("argv") if "--listen" in a)
+                self.assertIn('approvals_reviewer="auto_review"', argv)
+                self.assertNotIn('approval_policy="never"', argv)
+                client = next(a for a in self.recorded("argv") if "--remote" in a)
+                self.assertNotIn("--approve-for-me", client)
+
+                self.trace.write_text("")
+                s = Session.create(
+                    "codex",
+                    backend=backend,
+                    skills=[self.a],
+                    permission_mode="default",
+                    prompt="hello",
+                )
+                s.wait(timeout=8)
+                s.close()
+                argv = next(a for a in self.recorded("argv") if "--listen" in a)
+                self.assertFalse(
+                    any(
+                        arg.startswith(("approval_policy=", "approvals_reviewer=", "sandbox_mode="))
+                        for arg in argv
+                    )
+                )
+
     def test_codex_remote_settings_and_schema_turns(self):
         os.environ["AGP_FIXTURE_WRITABLE_ROOT"] = str(self.root)
         s = Session.create(

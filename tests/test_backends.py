@@ -158,6 +158,7 @@ class Backends(PortTestCase):
             self.assertEqual(store.get("claude")["backend"], "exec")
             self.assertEqual(store.get("echo")["backend"], "exec")
             self.assertEqual(store.get("codex")["native_id"], "codex-saved")
+            self.assertEqual(len(store.sessions()), 3)
             store.db.close()
 
     def test_idle_process_exit_or_eviction(self):

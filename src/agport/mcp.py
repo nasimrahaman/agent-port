@@ -33,6 +33,10 @@ SKILL_MODE = {
     "description": "Use native discovery (default) or the AGP MCP reader for assigned skills.",
 }
 BACKEND = {**TEXT, "enum": list(BACKENDS), "description": "See providers for supported modes"}
+PERMISSION_MODE = {
+    **TEXT,
+    "description": "New sessions use auto review unless specified. Pass default to use the provider's own settings. See providers for agy modes.",
+}
 TOOLS = {
     "list_mcp": ("List registered MCP server names, transports and approvals.", [], {}),
     "providers": (
@@ -105,7 +109,7 @@ TOOLS = {
         {
             "attention": {
                 **BOOL,
-                "description": "Only blockers, input requests, errors, interruptions and permission denials",
+                "description": "Only blockers, input requests, errors, interruptions, permission denials and fallbacks",
             },
             "all": {**BOOL, "description": "Include closed managed sessions"},
             "provider": {**TEXT, "enum": list(PROVIDERS)},
@@ -216,6 +220,7 @@ NATIVE_TOOLS = {
             "session": SESSION,
             "name": TEXT,
             "backend": BACKEND,
+            "permission_mode": PERMISSION_MODE,
             "skills": SKILLS,
             "mcp": MCP_SERVERS,
             "skill_mode": SKILL_MODE,
@@ -300,7 +305,7 @@ def catalog(client, *, native=False, skill_names=(), skill_mode="mcp", mcp_names
                     "description": "Daemon environment variable name, never a key value.",
                 },
                 "api_key_file": {**TEXT, "description": "Path to a private API key file."},
-                "permission_mode": TEXT,
+                "permission_mode": PERMISSION_MODE,
                 "sandbox": BOOL,
                 "allowed_tools": {"type": "array", "items": TEXT},
                 "disallowed_tools": {"type": "array", "items": TEXT},
@@ -362,6 +367,7 @@ def invoke(client, name, args, *, native=False, **skills):
         return client.adopt(
             args["session"],
             name=args.get("name"),
+            permission_mode=args.get("permission_mode"),
             backend=args.get("backend"),
             skills=args.get("skills"),
             skill_mode=args.get("skill_mode"),

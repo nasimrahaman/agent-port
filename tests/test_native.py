@@ -381,6 +381,7 @@ class NativeSessions(NativeCase):
                 prefix = f"{provider}:{sid[:8]}"
                 row = json.loads(cli("send", prefix, "-", "--json", stdin="hello"))
                 self.assertEqual(row["native_id"], sid)
+                self.assertEqual(row["permission_mode"], "auto")
                 self.assertEqual(row["backend"], backend)
                 self.assertEqual(row["cwd"], str(self.root))
                 self.assertEqual(row["turn"], 1)

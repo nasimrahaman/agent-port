@@ -187,11 +187,22 @@ class Client:
     def inspect(self, ref, *, after=None, limit=30):
         return self.call("inspect", session=ref, after=after, limit=limit)
 
-    def adopt(self, ref, *, name=None, backend=None, skills=None, skill_mode=None, mcp=None):
+    def adopt(
+        self,
+        ref,
+        *,
+        name=None,
+        backend=None,
+        permission_mode=None,
+        skills=None,
+        skill_mode=None,
+        mcp=None,
+    ):
         return self.call(
             "adopt",
             session=ref,
             name=name,
+            permission_mode=permission_mode,
             backend=backend,
             skills=session_skills.paths(skills),
             skill_mode=skill_mode,
@@ -323,11 +334,26 @@ class Session:
 
     @classmethod
     def adopt(
-        cls, ref, *, name=None, client=None, backend=None, skills=None, skill_mode=None, mcp=None
+        cls,
+        ref,
+        *,
+        name=None,
+        client=None,
+        backend=None,
+        permission_mode=None,
+        skills=None,
+        skill_mode=None,
+        mcp=None,
     ):
         client = client or Client()
         row = client.adopt(
-            ref, name=name, backend=backend, skills=skills, skill_mode=skill_mode, mcp=mcp
+            ref,
+            name=name,
+            backend=backend,
+            permission_mode=permission_mode,
+            skills=skills,
+            skill_mode=skill_mode,
+            mcp=mcp,
         )
         return cls(row["id"], client=client)
 
