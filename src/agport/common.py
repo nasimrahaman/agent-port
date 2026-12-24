@@ -32,7 +32,9 @@ def backends(provider):
 
 
 def can_steer(provider, backend):
-    return backend == "protocol" and provider in ("codex", "claude")
+    return (backend == "pty" and provider in ADAPTERS) or (
+        backend == "protocol" and provider in ("codex", "claude")
+    )
 
 
 def select_backend(provider, backend=None):

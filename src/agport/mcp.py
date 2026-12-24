@@ -159,11 +159,13 @@ TOOLS = {
         },
     ),
     "send": (
-        "Start a new turn in an idle session. Use wait to collect the answer.",
+        "Start if idle, otherwise steer or queue when steering is unavailable. Check action and wait on the returned turn.",
         ["session", "prompt"],
         {
             "session": SESSION,
             "prompt": TEXT,
+            "new_turn": {**BOOL, "description": "Require an idle managed session"},
+            "turn": {**NUMBER, "description": "Require this active managed turn"},
             "effort": {
                 **TEXT,
                 "description": "Override for this managed exec or protocol turn only",
@@ -171,12 +173,12 @@ TOOLS = {
         },
     ),
     "steer": (
-        "Correct a running managed Codex or Claude protocol prompt. Optionally pin the active turn. Check steers on wait for delivery.",
+        "Correct a running managed PTY or Codex/Claude protocol prompt. Check steers on wait for delivery.",
         ["session", "prompt"],
         {"session": SESSION, "prompt": TEXT, "turn": NUMBER},
     ),
     "queue": (
-        "Reserve a follow-up after a running managed turn succeeds. Pin the returned turn on wait.",
+        "Reserve a separate follow-up or start immediately if idle. Pin the returned turn on wait.",
         ["session", "prompt"],
         {"session": SESSION, "prompt": TEXT, "turn": NUMBER, "effort": TEXT},
     ),
@@ -292,7 +294,7 @@ def catalog(client, *, native=False, skill_names=(), skill_mode="mcp", mcp_names
         if name == "send" and native and not client.parent:
             description = (
                 "Send to a managed session or auto-adopt a saved claude:ID, codex:ID or agy:ID. "
-                "Managed sends return id and turn. Live Codex returns action and turn_id. "
+                "Managed sends start, steer or queue. Check action, id and turn. Live Codex returns action and turn_id. "
                 "Claude inbox posts are unconfirmed. Inspect before retrying."
             )
         if name == "wait" and native and not client.parent:

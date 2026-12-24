@@ -250,16 +250,44 @@ def codex_socket():
     sock = Path(args[args.index("--listen") + 1].removeprefix("unix://"))
     assert sock.parent.stat().st_mode & 0o077 == 0
     trace(socket=str(sock), server_pid=os.getpid())
+    (sock.parent / "fixture.json").write_text(json.dumps(args))
 
     def handle(conn):
         init = json.loads(conn.recv())
         assert init["method"] == "initialize"
         conn.send(json.dumps({"id": init["id"], "result": {}}))
         assert json.loads(conn.recv())["method"] == "initialized"
-        reply = skill_roots(json.loads(conn.recv()))
-        if "result" in reply:
-            (sock.parent / "fixture.json").write_text(json.dumps(args))
-        conn.send(json.dumps(reply))
+        for raw in conn:
+            msg = json.loads(raw)
+            method, params = msg["method"], msg["params"]
+            if method == "skills/extraRoots/set":
+                conn.send(json.dumps(skill_roots(msg)))
+                continue
+            if method == "thread/loaded/list":
+                result = {"data": ["child", native]}
+            elif method == "thread/read":
+                sid = params["threadId"]
+                result = {
+                    "thread": {
+                        "id": sid,
+                        "source": "vscode",
+                        "status": {"type": "active"},
+                        "parentThreadId": native if sid == "child" else None,
+                    }
+                }
+            elif method == "thread/turns/list":
+                assert params["threadId"] == native
+                result = {"data": [{"status": "inProgress", "id": "pinned"}]}
+            else:
+                assert method == "turn/steer"
+                assert params["threadId"] == native and params["expectedTurnId"] == "pinned"
+                text = params["input"][0]["text"]
+                if text == "reject":
+                    conn.send(json.dumps({"id": msg["id"], "error": {"message": "changed"}}))
+                    continue
+                (sock.parent / "correction").write_text(text)
+                result = {"turnId": "pinned"}
+            conn.send(json.dumps({"id": msg["id"], "result": result}))
 
     with unix_serve(handle, str(sock)) as server:
         server.serve_forever()
@@ -406,7 +434,7 @@ def terminal():
     assert sys.stdout.isatty() and os.tcgetpgrp(0) == os.getpgrp()
     assert "-p" not in args and "exec" not in args and "app-server" not in args
     if provider == "codex":
-        assert "--no-daemon" in args or "--remote" in args
+        assert "--remote" in args
         command = json.loads(next(arg[7:] for arg in server_args if arg.startswith("notify=")))
     else:
         hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
@@ -420,6 +448,9 @@ def terminal():
         if prompt == "eof":
             return
         exercise(prompt)
+        if provider == "codex" and (correction := sock.parent / "correction").exists():
+            prompt = correction.read_text()
+            correction.unlink()
         text = answer(prompt, resumed)
         if provider == "codex":
             payload = {
@@ -438,7 +469,12 @@ def terminal():
                 "last_assistant_message": text,
                 "error": "quota exceeded",
             }
-            subprocess.run(command, input=json.dumps(payload).encode(), check=True)
+            response = subprocess.check_output(command, input=json.dumps(payload).encode())
+            if response:
+                data = json.loads(response)["hookSpecificOutput"]
+                assert data["hookEventName"] == event == "Stop"
+                prompt = data["additionalContext"].split("\n", 1)[1]
+                continue
         if prompt == "exit-after":
             return
         data = bytearray()

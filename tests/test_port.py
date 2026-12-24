@@ -283,7 +283,7 @@ class Integration(PortTestCase):
             with self.assertRaises(TimeoutError):
                 s.wait(timeout=0.1)
             with self.assertRaisesRegex(PortError, "already running"):
-                s.send("racing turn")
+                s.send("racing turn", new_turn=True)
             with self.assertRaises(PortError):
                 s.close()
         parent.interrupt(tree=True)
@@ -431,7 +431,7 @@ class Integration(PortTestCase):
 
         def submit(_):
             try:
-                return session.send("sleep")
+                return session.send("sleep", new_turn=True)
             except PortError:
                 return None
 

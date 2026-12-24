@@ -95,7 +95,7 @@ agp attach pair --interactive
 | --- | --- | --- | --- | --- |
 | `exec` | `codex exec --json` | `claude -p` (default) | `agy -p` | One process per turn |
 | `protocol` | `codex app-server` (default) | Bidirectional `stream-json` | Bidirectional `stream-json` (default) | Reused across turns |
-| `pty` | `codex --no-daemon` | Interactive `claude` | `agy --no-server --prompt-interactive` | Reused in a private pseudoterminal |
+| `pty` | `codex --remote` on a private Unix socket | Interactive `claude` | `agy --no-server --prompt-interactive` | Reused in a private pseudoterminal |
 
 Agent-port owns the process group, turn numbers, scheduling and journal for
 all three modes. The first prompt starts the process. Choose the backend once
@@ -111,44 +111,59 @@ stable handle.
 
 ### Steer a running session or queue a follow-up
 
-Use `--steer` when new information changes the current task. Use `--queue`
-when the next task needs the current one to finish first. For example, while
-turn 1 is running, choose the command that fits the request.
+For a **managed ID or name**, plain `send` starts work if idle. During a
+running prompt, it steers when supported and otherwise queues a separate
+follow-up. Save `action` and `turn` from `--json`. Two callers steering the
+same turn will both receive its final answer.
 
 ```sh
 agp new codex -n fix -p "Find and fix the intermittent failure." --json
-agp send fix "The failure only happens on Python 3.10." --steer --turn 1 --json
+agp send fix "The failure only happens on Python 3.10." --turn 1 --json
 agp send fix "Review your final diff for unrelated edits." --queue --turn 1 --json
 ```
 
-Both flags take a **managed ID or name**. The optional `--turn N` guard
-rejects the request if the active turn has changed. A plain `send` still
-requires an idle session. Use `agp providers --json` to check each backend's
-`steer` and `queue` capabilities.
+| Managed coding session | Idle | Running with steering | Running without steering |
+| --- | --- | --- | --- |
+| `send` | Start | Steer | Queue |
+| `send --steer` | Error | Steer | Error |
+| `send --queue` | Start | Queue | Queue |
+| `send --new-turn` | Start | Error | Error |
 
-| Intent | Supported backends | What to wait for |
-| --- | --- | --- |
-| `--steer` | Codex and Claude Code `protocol` | The same turn. In the example, use `agp wait fix --turn 1 --json`. |
-| `--queue` | All Codex, Claude Code and Antigravity backends | The reserved turn returned by `send`. In the example, use `agp wait fix --turn 2 --json`. |
+Use `--new-turn` for independent work that requires an idle worker.
+The optional `--turn N` guard on `send`, `--steer` or `--queue` requires
+that exact turn to be running. A valid `--effort` override or an active
+compaction requires a separate turn. Use `agp providers --json` to check
+the `steer` and `queue` capabilities.
 
-For Claude, select `--backend protocol` at creation. Its default is `exec`.
-Codex checks the active provider turn ID on `turn/steer`. Claude accepts a
-second user message over the running stream. It may finish its first response
-before processing the correction. AGP keeps both responses in the journal and
-returns the final answer on the same AGP turn when it sees the continuation.
+**Steering** keeps the current AGP turn number. Wait for turn 1 in the
+example. Codex and Claude Code support steering on `protocol`. Codex checks
+the active turn ID on `turn/steer`. Claude consumes a second user message
+over the running stream and may finish its first response before processing
+the correction. AGP waits for the revised answer when it sees the continuation.
 
-`--steer --json` returns `action`, `id`, `turn`, an event `seq` and `delivery`.
+All three providers also support steering on `pty`. AGP never types a
+correction into a possible approval dialog. Codex uses `turn/steer` on
+the terminal's private app server. Claude receives the correction through
+a [tool or stop hook](https://code.claude.com/docs/en/hooks). Antigravity
+uses its [PostInvocation hook](https://antigravity.google/docs/hooks/?tab=cli)
+to add a user message and continue. A running tool or approval prompt can
+delay these hooks. Use `agp attach ID -i` for interactive approvals.
+
+For `action="steered"`, `send --json` includes an event `seq` and `delivery`.
 For `pending`, check the matching entry in `steers` on the final turn.
-`delivered` means the CLI acknowledged the correction. Verify the answer
+`delivered` means the CLI acknowledged the correction or a provider hook
+returned it to the CLI. Verify the answer
 and any edits yourself. A provider can reject a correction or finish without
 confirming it. For `rejected` or `unconfirmed`, inspect `agp logs fix` before
 retrying. AGP never resends a correction automatically.
 
-`--queue` reserves up to 32 follow-ups per session in submission order.
+**Queueing** reserves a new turn number. Wait for turn 2 in the example.
+All `exec` backends and Antigravity `protocol` queue by default while busy.
+Each coding session can reserve up to 32 follow-ups in submission order.
 `show` and `overview` report the pending count as `queued`. Each follow-up
 starts only after the preceding turn succeeds. Failure, interruption or
 daemon restart marks the remaining reservations `interrupted`. Use `--wait`
-with either flag to collect its answer directly. A wait timeout leaves the
+on `send` to collect the answer directly. A wait timeout leaves the
 work in place.
 
 ### Automatic permission review
@@ -1088,9 +1103,9 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | `overview` | Get a bounded page of session summaries. Set `attention` to focus on potential problems. |
 | `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |
 | `search` | Find a literal `query` in visible prompts and replies. Filter by `provider`, `cwd`, `since`, `open` and `limit`. |
-| `send` | Submit a `prompt` to a `session` with optional one-turn `effort`. Save the returned `turn`. |
-| `steer` | Correct a running Codex or Claude protocol prompt. Pass `session`, `prompt` and optionally the active `turn`. Check `steers` on the result of `wait`. |
-| `queue` | Reserve a follow-up. Pass `session`, `prompt`, optional active `turn` and optional `effort`. Wait on the returned turn. |
+| `send` | Start, steer or queue a `prompt`. Check `action` and save `turn`. Pass `new_turn=true` to require idle or `turn=N` to require a running turn. |
+| `steer` | Correct a running PTY or Codex/Claude protocol prompt. Pass `session`, `prompt` and optionally the active `turn`. Check `steers` on the result of `wait`. |
+| `queue` | Reserve a separate turn or start if idle. Pass `session`, `prompt`, optional active `turn` and optional `effort`. Wait on the returned turn. |
 | `context` | Read estimated context usage for a `session`. Native IDs require operator MCP with `--native`. |
 | `compact` | Start a manual compaction turn for a managed Claude or Codex `session`. Claude accepts optional `instructions`. |
 | `wait` | Pass `session` and managed `turn`. With `--native`, use a native ID and optional `turn_id`, `next` or `after`. On `running` or `queued`, repeat with the returned cursor and turn ID if present. |
@@ -1134,7 +1149,9 @@ turn it sent. A fresh handle waits for the current or most recent turn. A wait
 timeout leaves the worker running. Use `Client().wait(id, turn=number)` for the
 full record, including failed and interrupted turns.
 
-During a running prompt, `session.steer("Focus on the failing test", turn=number)`
+`session.send(text)` returns the turn number after starting, steering or
+queueing work. Use `new_turn=True` to require idle. `Client().send(id, text)`
+returns the full receipt. `session.steer("Focus on the failing test", turn=number)`
 returns a delivery receipt. `session.queue("Review the patch", turn=number)`
 returns a reservation. Both remember the returned `turn` for `session.wait()`.
 Use `Client().wait(session.id, turn=number)` to inspect `steers` on the original turn.

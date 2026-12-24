@@ -27,6 +27,8 @@ class Steering:
         self.ready = asyncio.Event()
         self.lock = asyncio.Lock()
         self.stream = None
+        self.terminal = None
+        self.turn_id = None
         self.pending = {}
         self.closed = False
         self.unconfirmed = False
@@ -46,6 +48,10 @@ class Steering:
         self.ready.set()
         for key in list(self.pending):
             self.resolve(key, "unconfirmed")
+
+    def open_pty(self, terminal):
+        self.terminal = terminal
+        self.ready.set()
 
     def resolve(self, key, delivery, error=None):
         seq, reply = self.pending.pop(key)
@@ -89,30 +95,26 @@ class Steering:
         except asyncio.TimeoutError:
             raise PortError("Steering channel not ready. No correction sent.") from None
         try:
-            if self.closed or self.stream.is_closing():
+            if self.closed or (self.stream and self.stream.is_closing()):
                 raise PortError("Turn ended before steering. No correction sent.")
+            if self.terminal and self.terminal.result.exists():
+                raise PortError("Terminal turn ended before steering. No correction sent.")
             if len(self.pending) >= 32:
                 raise PortError("Too many pending corrections. Wait for delivery.")
             key = str(uuid.uuid4())
-            if self.turn_id is None:
-                message = {**claude_input(prompt), "uuid": key}
-            else:
-                message = {
-                    "id": key,
-                    "method": "turn/steer",
-                    "params": {
-                        "threadId": self.thread,
-                        "expectedTurnId": self.turn_id,
-                        "input": codex_input(prompt),
-                    },
-                }
-            data = frame(message)
             seq = self.record("steer", prompt)
             reply = asyncio.get_running_loop().create_future()
             self.pending[key] = (seq, reply)
             try:
-                self.stream.write(data)
-                await asyncio.wait_for(self.stream.drain(), 5)
+                if self.terminal:
+                    from .pty_steering import submit
+
+                    await submit(self, key, seq, prompt)
+                else:
+                    await self.write_prompt(key, prompt)
+            except PortError as exc:
+                if key in self.pending:
+                    self.resolve(key, "rejected", str(exc))
             except (OSError, asyncio.TimeoutError, RuntimeError):
                 if key in self.pending:
                     self.resolve(key, "unconfirmed")
@@ -125,3 +127,19 @@ class Steering:
             return {"action": action, "seq": seq, **result}
         finally:
             self.lock.release()
+
+    async def write_prompt(self, key, prompt):
+        if self.turn_id is None:
+            message = {**claude_input(prompt), "uuid": key}
+        else:
+            message = {
+                "id": key,
+                "method": "turn/steer",
+                "params": {
+                    "threadId": self.thread,
+                    "expectedTurnId": self.turn_id,
+                    "input": codex_input(prompt),
+                },
+            }
+        self.stream.write(frame(message))
+        await asyncio.wait_for(self.stream.drain(), 5)

@@ -10,9 +10,10 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 
 | Operation | JSON result |
 | --- | --- |
-| `new`, plain `send` without `--wait` and `show`, `adopt`, `interrupt`, `close` | Session object. Save `id` and `turn` on dispatch. The optional `queued` count excludes the current turn. |
-| `send --steer`, MCP `steer` | `id`, active `turn`, `action` (`steered` or `rejected`), `seq` and `delivery`. A provider rejection includes `error` and exits 1. |
-| `send --queue`, MCP `queue` | `id`, reserved `turn` and `action="queued"`. |
+| `new` without `--wait` and `show`, `adopt`, `interrupt`, `close` | Session object. Save `id` and `turn` on dispatch. The optional `queued` count excludes the current turn. |
+| Managed `send` without `--wait` | Inspect `action`. For `started`, read the session object with its new `turn`. For `steered`, `rejected` or `queued`, see below. |
+| Steering, including `send --steer` and MCP `steer` | `id`, active `turn`, `action` (`steered` or `rejected`), `seq` and `delivery`. A provider rejection includes `error` and exits 1. |
+| Queueing, including `send --queue` and MCP `queue` | `id`, reserved `turn` and `action="queued"`. If idle, the turn starts immediately with `action="started"`. |
 | `mcp ls`, standalone MCP `list_mcp` | Array of `name`, `transport` (`stdio` or `http`) and `approve_tools` (boolean) records. `mcp add` and `mcp remove` return one record. Assigned alias names appear in `show` as `mcp`. |
 | `ls` | Array of managed sessions followed by native records for operators. Use `--managed` for managed records only. Add `--all` to include closed managed sessions. |
 | `wait`, `new --wait`, `send --wait`, `compact --wait` | Turn object. Save `session` and `turn`. |

@@ -136,8 +136,10 @@ class SessionSkills(PortTestCase):
                         self.assertIn(marker, trace)
                     for marker in ("BODY-", "META-proof-b", "To delegate,"):
                         self.assertNotIn(marker, trace)
-                    for marker in ("--plugin-dir", "--remote", "--listen"):
-                        self.assertNotIn(marker, trace)
+                    self.assertNotIn("--plugin-dir", trace)
+                    self.assertNotIn("skills/extraRoots/set", trace)
+                    for marker in ("--remote", "--listen"):
+                        self.assertEqual(marker in trace, provider == "codex" and backend == "pty")
         for root in (self.root, self.project):
             for folder in (".claude", ".agents", ".gemini/config"):
                 self.assertFalse((root / folder / "skills").exists())

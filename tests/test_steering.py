@@ -1,6 +1,8 @@
+import io
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 
 from test_backends import eventually
 from test_port import PortTestCase, cli
@@ -8,20 +10,110 @@ from test_port import PortTestCase, cli
 from agport import Client, PortError, Session
 from agport.mcp import invoke
 from agport.store import Store
+from agport.terminal import report
 
 
 class SteeringTests(PortTestCase):
+    def test_only_main_hook_claims_corrections_in_order(self):
+        result = self.root / "result"
+        for seq, text in [(11, "second correction"), (7, "first correction")]:
+            (self.root / f"steer-{seq:020}").write_text(text)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            report(result, {"hook_event_name": "PostToolUse", "agent_id": "child"})
+            report(
+                result,
+                {
+                    "hookEventName": "PostInvocation",
+                    "conversationId": "child",
+                    "rootConversationId": "root",
+                },
+            )
+            self.assertEqual(out.getvalue(), "")
+            report(result, {"hook_event_name": "PostToolUse"})
+            report(result, {"hook_event_name": "PostToolUse"})
+        reply = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(reply["hookEventName"], "PostToolUse")
+        context = reply["additionalContext"]
+        self.assertLess(context.index("first correction"), context.index("second correction"))
+        self.assertFalse(result.exists())
+
+    def test_automatic_dispatch_and_idle_guard(self):
+        s = Session.create("codex", cwd=self.project)
+        row = json.loads(cli("send", s.id, "steer-one", "--json"))
+        self.assertEqual((row["action"], row["turn"]), ("started", 1))
+        cli("send", s.id, "busy", "--new-turn", code=1)
+        with self.assertRaisesRegex(PortError, "changed"):
+            self.client.send(s.id, "stale", turn=2)
+        with self.assertRaisesRegex(PortError, "already running"):
+            invoke(self.client, "send", {"session": s.id, "prompt": "separate", "new_turn": True})
+        row = self.client.send(s.id, "follow up", effort="high")
+        self.assertEqual((row["action"], row["turn"]), ("queued", 2))
+        row = invoke(self.client, "send", {"session": s.id, "prompt": "updated", "turn": 1})
+        self.assertEqual((row["action"], row["turn"]), ("steered", 1))
+        self.assertEqual(s.wait(turn=1, timeout=5), "first:updated")
+        self.assertEqual(self.client.wait(s.id, 2, 5)["effort"], "high")
+        self.assertEqual(s.send("steer-reject", new_turn=True), 3)
+        with self.assertRaisesRegex(PortError, "rejected"):
+            s.send("do not replay")
+        s.wait(timeout=5)
+        self.assertEqual(s.info()["turn"], 3)
+        self.assertNotIn("queued", [e["kind"] for e in s.events() if e["turn"] >= 3])
+        s.send("steer-one")
+        waited = json.loads(cli("send", s.id, "amended", "--wait", "--json"))
+        self.assertEqual((waited["action"], waited["turn"]), ("steered", 4))
+        self.assertEqual(waited["seq"], waited["steers"][0]["seq"])
+
+    def test_pty_steering_and_queue(self):
+        marker = self.project / "finish"
+        for provider in ("codex", "claude", "agy"):
+            with self.subTest(provider=provider):
+                s = Session.create(
+                    provider, backend="pty", cwd=self.project, prompt="wait-for-file"
+                )
+                with self.assertRaisesRegex(PortError, "control characters"):
+                    s.steer("\x1b[A")
+                if provider == "codex":
+                    rejected = self.client.send(s.id, "reject")
+                    self.assertEqual(rejected["action"], "rejected")
+                row = json.loads(cli("send", s.id, "revised\nplan", "--turn", "1", "--json"))
+                self.assertEqual((row["action"], row["turn"]), ("steered", 1))
+                self.assertEqual(s.queue("after")["turn"], 2)
+                marker.touch()
+                original = self.client.wait(s.id, 1, 8)
+                self.assertEqual(original["status"], "completed", original)
+                self.assertTrue(original["answer"].endswith(":revised\nplan"))
+                self.assertEqual(
+                    original["steers"][-1], {"seq": row["seq"], "delivery": "delivered"}
+                )
+                self.assertTrue(s.wait(timeout=8).endswith(":after"))
+                marker.unlink()
+                s.close()
+
+    def test_dialog_does_not_receive_steering_as_keystrokes(self):
+        s = Session.create("claude", backend="pty", cwd=self.project, prompt="ask")
+        row = s.steer("yes")
+        self.assertEqual(row["delivery"], "pending")
+        with self.assertRaises(TimeoutError):
+            s.wait(timeout=0.25)
+        s.interrupt()
+        self.assertEqual(self.client.wait(s.id)["steers"][0]["delivery"], "unconfirmed")
+        self.assertFalse(list(self.home.glob("tty-*")))
+
     def test_capabilities_and_invalid_targets(self):
         matrix = json.loads(cli("providers", "--json"))
         for provider, info in matrix.items():
             for backend, options in info["backends"].items():
-                supported = provider in ("codex", "claude") and backend == "protocol"
+                supported = backend == "pty" or (
+                    provider in ("codex", "claude") and backend == "protocol"
+                )
                 self.assertEqual(options["steer"], supported)
                 self.assertEqual(options["queue"], provider != "echo")
         s = Session.create("codex", cwd=self.project)
-        for op in (s.steer, s.queue):
-            with self.assertRaisesRegex(PortError, "running"):
-                op("idle")
+        with self.assertRaisesRegex(PortError, "running"):
+            s.steer("idle")
+        self.assertEqual(s.queue("idle")["action"], "started")
+        self.assertEqual(s.wait(timeout=5), "first:idle")
         for options in (
             {"turn": 1},
             {"steer": True, "effort": "low"},
@@ -39,7 +131,7 @@ class SteeringTests(PortTestCase):
     def test_codex_cli_active_turn_and_journal(self):
         s = Session.create("codex", name="worker", cwd=self.project, prompt="steer-one")
         with self.assertRaisesRegex(PortError, "already running"):
-            s.send("no implicit steering")
+            s.send("require idle", new_turn=True)
         for op in (s.queue, s.steer):
             with self.assertRaisesRegex(PortError, "changed"):
                 op("stale", turn=2)
@@ -185,17 +277,19 @@ class SteeringTests(PortTestCase):
         )
 
     def test_queue_other_backends(self):
-        for provider, backend in (("claude", "pty"), ("agy", "protocol")):
+        for provider, backend in (("claude", "exec"), ("agy", "protocol")):
             with self.subTest(provider=provider):
                 s = Session.create(
                     provider, backend=backend, cwd=self.project, prompt="wait-for-file"
                 )
                 with self.assertRaisesRegex(PortError, "--queue"):
                     s.steer("unsupported")
-                s.queue("next")
+                automatic = json.loads(cli("send", s.id, "next", "--json"))
+                self.assertEqual((automatic["action"], automatic["turn"]), ("queued", 2))
+                self.assertEqual(s.info()["turn"], 1)
                 marker = self.project / "finish"
                 marker.touch()
-                self.assertTrue(s.wait(timeout=6).endswith(":next"))
+                self.assertTrue(s.wait(turn=2, timeout=6).endswith(":next"))
                 marker.unlink()
 
     def test_queue_failure_and_limit(self):

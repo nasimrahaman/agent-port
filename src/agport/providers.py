@@ -147,7 +147,7 @@ def codex_command(session, spec, server, effort, schema_path):
             session_skills.check_name(skill, skill["path"])
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
-    remote = session_skills.native(session) and backend != "protocol"
+    remote = backend == "pty" or (session_skills.native(session) and backend == "exec")
     auto = session.get("permission_mode") == "auto"
     if remote or any(s.get("env") or s.get("headers") for s in spec.servers.values()):
         spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
@@ -211,8 +211,7 @@ def codex_command(session, spec, server, effort, schema_path):
                 # Remote resume otherwise keeps the thread's previous effort.
                 argv.extend(["--effort", effort])
     else:
-        argv = ["codex", *overrides]
-        argv.extend(["exec", "--json"] if backend == "exec" else ["--no-daemon"])
+        argv = ["codex", *overrides, "exec", "--json"]
         if auto:
             argv.append("--approve-for-me")
         for directory in directories:
@@ -724,7 +723,9 @@ async def codex_cli_settings(session, endpoint):
         settings = {}
         if instructions := session.get("instructions"):
             settings["instructions"] = append_instructions(existing, instructions)
-        if session_skills.native(session) and session.get("add_dirs"):
+        if (session["backend"] == "pty" or session_skills.native(session)) and session.get(
+            "add_dirs"
+        ):
             sandbox = existing.get("sandbox_workspace_write") or {}
             roots = (sandbox.get("writable_roots") or []) + session["add_dirs"]
             settings["add_dirs"] = list(dict.fromkeys(roots))
@@ -800,7 +801,7 @@ class Worker:
             if self.codex_server.returncode is not None:
                 raise PortError(
                     "Codex app server exited before opening its private socket. "
-                    "Upgrade Codex or create a session with --skill-mode mcp."
+                    "Check that Codex supports a private Unix socket."
                 )
             await asyncio.sleep(0.02)
         try:
@@ -821,7 +822,8 @@ class Worker:
         schema_path = None
         if session["provider"] == "codex" and session["backend"] != "protocol":
             if session.get("instructions") or (
-                session_skills.native(session) and session.get("add_dirs")
+                (session["backend"] == "pty" or session_skills.native(session))
+                and session.get("add_dirs")
             ):
                 session = await asyncio.wait_for(codex_cli_settings(session, self.endpoint), 15)
             if schema := session.get("output_schema"):
@@ -874,7 +876,9 @@ class Worker:
             await self.start(session, prompt)
         try:
             if self.terminal:
-                return await self.terminal.turn(self.proc, prompt, emit, first=first)
+                return await self.terminal.turn(
+                    self.proc, prompt, emit, first=first, channel=channel
+                )
             return await ADAPTERS[session["provider"]].turn(self, session, prompt, emit)
         except (PortError, BrokenPipeError, ConnectionResetError) as e:
             if self.tail and self.proc.stdout and self.proc.stdout.at_eof():

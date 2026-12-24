@@ -19,7 +19,7 @@ Run `agp providers --check --json`. Use `--backend protocol` for reuse or `pty` 
 
 Operator `agp wait REF -t 60` reads native replies. Add `--next` for a new one. `agp send REF "task" --wait` adopts saved chats or uses live input. Close external agy first. Check Claude posts before retrying.
 
-While running, use `agp send ID "correction" --steer --turn N` on Claude/Codex protocol. Check `steers` on `wait`. Use `--queue` for a separate follow-up and wait on its returned turn.
+`send` starts, steers or queues. Check `action` and `turn`. Use `--steer --turn N` for corrections on PTY or Codex/Claude protocol, `--queue` for separate work, `--new-turn` to require idle. Check `steers` on `wait`.
 
 Check `agp context ID --json`. Claude/Codex exec or protocol can run `agp compact ID --wait`.
 

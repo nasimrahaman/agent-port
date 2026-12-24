@@ -9,7 +9,7 @@
 
 ## A correction has no visible effect
 
-Match the `seq` from `send --steer` to `steers` on the original turn. For `pending`, wait again. `delivered` means Codex acknowledged the active turn or Claude started or replayed the matching user message. Check the answer and diff. For `unconfirmed` or `rejected`, read the journal before sending a fresh prompt. A missing acknowledgement can occur even if the provider received the correction. AGP retires an unconfirmed worker before reuse.
+Match the `seq` from `send` to `steers` on the original turn. For `pending`, wait again. `delivered` means Codex acknowledged the active turn, Claude started or replayed the matching user message, or a Claude or Antigravity PTY hook returned the correction to the CLI. Check the answer and diff. For `unconfirmed` or `rejected`, read the journal before sending a fresh prompt. A missing acknowledgement can occur even if the provider received the correction. AGP retires an unconfirmed worker before reuse.
 
 ## A turn failed
 

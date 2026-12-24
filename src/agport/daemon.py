@@ -767,25 +767,32 @@ class Port:
             if not worker or not worker.terminal or row["status"] != "running":
                 raise PortError("Interactive attachment requires a running PTY turn")
             return worker.terminal.exchange(row["turn"], args)
-        if op in ("send", "send_with_effort"):
-            return self.send(row, args["prompt"], effort=args.get("effort"))
-        if op in ("steer", "queue"):
+        if op in ("send", "send_with_effort", "send_new_turn", "send_active", "steer", "queue"):
             if row["closed"]:
                 raise PortError("Session closed")
+            running = row["status"] == "running"
             if args.get("turn") is not None and (
-                type(args["turn"]) is not int or args["turn"] != row["turn"]
+                not running or type(args["turn"]) is not int or args["turn"] != row["turn"]
             ):
                 raise PortError("Active turn changed. No message sent.")
-            if op == "queue":
-                return self.send(row, args["prompt"], effort=args.get("effort"), queue=True)
+            effort = args.get("effort")
+            if op == "queue" and row["provider"] == "echo":
+                raise PortError("Queue requires a managed coding session")
+            if op != "steer" and (not running or op == "send_new_turn"):
+                return {**self.send(row, args["prompt"], effort=effort), "action": "started"}
+            # Decide once against the current turn. Never enqueue on an ambiguous
+            # provider response, which could apply the same instruction twice.
+            channel = self.channels.get(sid)
+            if op != "steer" and (
+                op == "queue" or effort is not None or not channel or channel.closed
+            ):
+                return self.send(row, args["prompt"], effort=effort, queue=True)
             if not can_steer(row["provider"], row["backend"]):
-                raise PortError(
-                    "Steering requires Codex or Claude protocol. Use --queue for a follow-up."
-                )
-            if row["status"] != "running" or sid not in self.channels:
+                raise PortError("Backend cannot steer. Use --queue for a follow-up.")
+            if not running or not channel:
                 raise PortError("Steering requires a running managed prompt turn")
-            check_prompt(args["prompt"])
-            result = await self.channels[sid].submit(args["prompt"])
+            check_prompt(args["prompt"], row["backend"], row["provider"])
+            result = await channel.submit(args["prompt"])
             return {"id": sid, "turn": row["turn"], **result}
         if op == "diff":
             self.endpoints.read()

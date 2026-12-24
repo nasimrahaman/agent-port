@@ -102,7 +102,7 @@ def parser():
     )
     new.add_argument("--worktree", action="store_true", help="create a Git worktree from HEAD")
     new.add_argument("-p", "--prompt", help="initial prompt, or - for stdin")
-    send = command("send", "send to a managed, saved or live session")
+    send = command("send", "start a turn, steer running work or queue when steering is unavailable")
     send.add_argument(
         "session",
         help="managed ID or name, claude:ID, codex:ID or agy:ID (saved sessions are adopted)",
@@ -111,12 +111,13 @@ def parser():
     send.add_argument("--effort", help="override effort for this managed exec or protocol turn")
     delivery = send.add_mutually_exclusive_group()
     delivery.add_argument(
-        "--steer", action="store_true", help="correct a running Codex or Claude protocol turn"
+        "--steer", action="store_true", help="only correct a running, steerable prompt"
     )
     delivery.add_argument(
-        "--queue", action="store_true", help="reserve a follow-up after the running turn"
+        "--queue", action="store_true", help="reserve a separate turn or start immediately if idle"
     )
-    send.add_argument("--turn", type=int, help="require this active turn for --steer or --queue")
+    delivery.add_argument("--new-turn", action="store_true", help="require an idle managed session")
+    send.add_argument("--turn", type=int, help="require this active managed turn")
     delivery.add_argument(
         "--tmux",
         action="store_true",
@@ -619,6 +620,7 @@ def execute(a):
                     tmux=a.tmux,
                     steer=a.steer,
                     queue=a.queue,
+                    new_turn=a.new_turn,
                     turn=a.turn,
                     wait=a.wait,
                     timeout=a.timeout,
@@ -626,7 +628,11 @@ def execute(a):
                 if row.get("action") == "rejected":
                     output(row, a.json)
                     return 1
-                if "action" in row and not a.wait:
+                if (
+                    "action" in row
+                    and not a.wait
+                    and not (row["action"] == "started" and "turn" in row)
+                ):
                     return output(row, a.json)
             if not a.wait:
                 output(row if a.json else row["id"], a.json)

@@ -178,7 +178,15 @@ class Options(PortTestCase):
             )
             self.assertEqual(s.wait(timeout=6), "first:one")
             argv = self.events("argv")[-1]
-            self.assertIn(str(self.project), argv)
+            if provider == "codex":
+                self.assertIn("--remote", argv)
+                argv = next(a for a in self.events("argv") if "--listen" in a)
+                roots = next(
+                    a for a in argv if a.startswith("sandbox_workspace_write.writable_roots=")
+                )
+                self.assertIn(str(self.project), json.loads(roots.split("=", 1)[1]))
+            else:
+                self.assertIn(str(self.project), argv)
             self.assertIn("edge cases", str(argv))
             self.assertIn("high", str(argv))
             with self.assertRaisesRegex(PortError, "Per-turn effort"):

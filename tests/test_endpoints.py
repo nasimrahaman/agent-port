@@ -102,6 +102,9 @@ class Gateway(PortTestCase):
                     self.assertEqual(spec["values"], {var: digest(KEY)})
                     if provider == "codex":
                         args = self.traces("argv")[-1]
+                        if backend == "pty":
+                            self.assertIn("--remote", args)
+                            args = next(a for a in self.traces("argv") if "--listen" in a)
                         self.assertIn('model_provider="agport"', args)
                         table = next(a for a in args if a.startswith("model_providers."))
                         model = tomllib.loads(table)["model_providers"]["agport"]
