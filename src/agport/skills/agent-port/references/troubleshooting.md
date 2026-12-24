@@ -3,9 +3,13 @@
 ## A worker went quiet
 
 1. Recover the exact ID and turn from the dispatch response. If the response was lost, check `agp ls --managed --json`, `agp show ID --json` and recent prompts in `agp logs ID --limit 8 --json` before resubmitting. A client disconnect or transport error can leave a successful dispatch running.
-2. Use `agp wait ID --turn N --timeout 15 --json`. Exit 124 means the wait expired. Repeat the same wait. MCP returns `status=running` on a short poll. A running session rejects a second prompt.
+2. Use `agp wait ID --turn N --timeout 15 --json`. Exit 124 means the wait expired. Repeat the same wait. MCP may return `running` or `queued` on a short poll. Use `agp show ID --json` to check which turn is active.
 3. Check for new events with `agp logs ID --after LAST_SEQ --limit 8 --json`. Compare with the last known progress, expected task duration, changed files and active children. A quiet tool call or a buffered transcript can be healthy. The session's `updated` field alone cannot show a stall.
 4. If the job exceeds its agreed budget or clearly cannot progress, check that you control it and that the same turn is still active. `agp interrupt ID` targets whichever turn is running at that moment. Add `--tree` only when cancellation includes descendants. Collect the pinned outcome and inspect partial edits before giving a narrower recovery prompt.
+
+## A correction has no visible effect
+
+Match the `seq` from `send` to `steers` on the original turn. For `pending`, wait again. `delivered` means Codex acknowledged the active turn, Claude started or replayed the matching user message, or a Claude or Antigravity PTY hook returned the correction to the CLI. Check the answer and diff. For `unconfirmed` or `rejected`, read the journal before sending a fresh prompt. A missing acknowledgement can occur even if the provider received the correction. AGP retires an unconfirmed worker before reuse.
 
 ## A turn failed
 

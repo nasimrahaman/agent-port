@@ -142,7 +142,7 @@ class Context(PortTestCase):
             s.compact()
             with self.assertRaises(TimeoutError):
                 s.wait(timeout=0.1)
-            for op in (s.compact, lambda: s.send("never")):
+            for op in (s.compact, lambda: s.send("never", new_turn=True)):
                 with self.assertRaisesRegex(PortError, "already running"):
                     op()
             result = self.client.wait(s.id, timeout=5)

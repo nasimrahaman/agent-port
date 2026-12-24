@@ -65,7 +65,7 @@ def interactive(prompt):
             **fields,
         )
         command = shlex.split(hooks[event][0]["command"])
-        subprocess.run(command, input=json.dumps(body).encode(), check=True)
+        return subprocess.check_output(command, input=json.dumps(body).encode())
 
     tty.setraw(0)
     number = n
@@ -74,6 +74,14 @@ def interactive(prompt):
         os.write(1, b"\x1b[32mterminal-ready\x1b[0m")
         if prompt == "ask":
             prompt = os.read(0, 1).decode()
+        if prompt == "wait-for-file":
+            while not Path("finish").exists():
+                time.sleep(0.025)
+            response = notify("PostInvocation", initialNumSteps=2 * number + 1)
+            if response:
+                data = json.loads(response)
+                assert data["terminationBehavior"] == "force_continue"
+                prompt = data["injectSteps"][-1]["userMessage"]
         if prompt == "sleep":
             time.sleep(60)
         if prompt == "eof":
@@ -185,6 +193,9 @@ while True:
         )
 
     step("user_input", n * 4, "DONE")
+    if prompt == "wait-for-file":
+        while not Path("finish").exists():
+            time.sleep(0.025)
     if prompt == "sleep":
         time.sleep(60)
     if prompt == "malformed":

@@ -45,6 +45,7 @@ class Claude(Adapter):
             session["backend"] == "protocol",
             structured=bool(session.get("output_schema")),
             compact=session.get("operation") == "compact",
+            channel=worker.steering,
         )
 
 
@@ -58,7 +59,7 @@ class Codex(Adapter):
         from .providers import codex_exec
 
         if worker.codex:
-            return await worker.codex.run(session, prompt, emit)
+            return await worker.codex.run(session, prompt, emit, worker.steering)
         return await codex_exec(worker.proc, prompt, emit)
 
 

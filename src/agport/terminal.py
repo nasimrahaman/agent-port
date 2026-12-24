@@ -17,7 +17,7 @@ import tty
 from contextlib import suppress
 from pathlib import Path
 
-from . import permissions
+from . import permissions, pty_steering
 from .common import PortError, ProviderInterrupted, home
 
 # Keep the latest screen changes for a human joining mid-turn. Raw terminal
@@ -26,6 +26,8 @@ HISTORY = 256 * 1024
 
 
 def report(path, payload):
+    if pty_steering.respond(path, payload):
+        return
     if payload.get("type") == "agent-turn-complete":
         result = {
             "native": payload["thread-id"],
@@ -66,6 +68,8 @@ class Terminal:
         self.directory = tempfile.TemporaryDirectory(prefix="tty-", dir=home())
         self.result = Path(self.directory.name) / "result"
         self.agy = None
+        self.codex_socket = None
+        self.native_id = None
         self.fd = None
         self.screen = bytearray()
         self.offset = 0
@@ -82,11 +86,11 @@ class Terminal:
         helper = [sys.executable, "-m", "agport.terminal"]
         callback = [*helper, "report", str(self.result)]
         if session["provider"] == "codex":
-            if not spec.codex_server:
-                spec.argv[1:1] = self.codex_notify()
+            self.codex_socket = Path(spec.workspace.name) / "rpc.sock"
+            self.native_id = session.get("native_id")
         elif session["provider"] == "claude":
             hook = {"type": "command", "command": shlex.join(callback)}
-            hooks = {event: [{"hooks": [hook]}] for event in ("Stop", "StopFailure")}
+            hooks = {event: [{"hooks": [hook]}] for event in ("PostToolUse", "Stop", "StopFailure")}
             spec.argv.extend(["--settings", json.dumps({"hooks": hooks})])
         elif session["provider"] == "agy":
             from .agy_pty import Interactive
@@ -181,7 +185,7 @@ class Terminal:
                     await asyncio.sleep(0.01)
             await asyncio.sleep(0.1)
 
-    async def turn(self, proc, prompt, emit, *, first):
+    async def turn(self, proc, prompt, emit, *, first, channel=None):
         self.writer = None
         if not first:
             if self.result.exists() or (self.agy and self.agy.started.exists()):
@@ -189,7 +193,11 @@ class Terminal:
                     "Unexpected terminal completion between turns. Check the conversation."
                 )
             await self.paste(prompt)
+        if channel:
+            channel.open_pty(self)
         while not self.result.exists():
+            if channel and channel.pending and not self.codex_socket:
+                pty_steering.collect(channel)
             if self.agy:
                 await self.agy.poll(emit)
             if proc.returncode is not None:
@@ -197,11 +205,15 @@ class Terminal:
                     f"Interactive provider exited with code {proc.returncode} before reporting completion"
                 )
             await asyncio.sleep(0.05)
+        if channel:
+            pty_steering.collect(channel)
+            channel.close()
         result = json.loads(self.result.read_bytes())
         self.result.unlink()
         native = self.agy.finish() if self.agy else None
         if result.get("native") and result["native"] != native:
             emit("native", result["native"])
+            self.native_id = result["native"]
         if "permission_mode" in result:
             emit("permission", permissions.claude(result["permission_mode"]))
         if result.get("interrupted"):

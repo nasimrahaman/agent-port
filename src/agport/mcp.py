@@ -159,19 +159,31 @@ TOOLS = {
         },
     ),
     "send": (
-        "Start a new turn in an idle session. Use wait to collect the answer.",
+        "Start if idle, otherwise steer or queue when steering is unavailable. Check action and wait on the returned turn.",
         ["session", "prompt"],
         {
             "session": SESSION,
             "prompt": TEXT,
+            "new_turn": {**BOOL, "description": "Require an idle managed session"},
+            "turn": {**NUMBER, "description": "Require this active managed turn"},
             "effort": {
                 **TEXT,
                 "description": "Override for this managed exec or protocol turn only",
             },
         },
     ),
+    "steer": (
+        "Correct a running managed PTY or Codex/Claude protocol prompt. Check steers on wait for delivery.",
+        ["session", "prompt"],
+        {"session": SESSION, "prompt": TEXT, "turn": NUMBER},
+    ),
+    "queue": (
+        "Reserve a separate follow-up or start immediately if idle. Pin the returned turn on wait.",
+        ["session", "prompt"],
+        {"session": SESSION, "prompt": TEXT, "turn": NUMBER, "effort": TEXT},
+    ),
     "wait": (
-        "Read the answer or running status. Poll again if running. Pin turn for stable results.",
+        "Read the answer or status. Poll again if running or queued. Pin turn for stable results.",
         ["session"],
         {
             "session": SESSION,
@@ -282,7 +294,7 @@ def catalog(client, *, native=False, skill_names=(), skill_mode="mcp", mcp_names
         if name == "send" and native and not client.parent:
             description = (
                 "Send to a managed session or auto-adopt a saved claude:ID, codex:ID or agy:ID. "
-                "Managed sends return id and turn. Live Codex returns action and turn_id. "
+                "Managed sends start, steer or queue. Check action, id and turn. Live Codex returns action and turn_id. "
                 "Claude inbox posts are unconfirmed. Inspect before retrying."
             )
         if name == "wait" and native and not client.parent:
@@ -379,6 +391,10 @@ def invoke(client, name, args, *, native=False, **skills):
         return client.context(**args)
     if name == "compact":
         return client.compact(**args)
+    if name == "steer":
+        return client.steer(**args)
+    if name == "queue":
+        return client.queue(**args)
     if name in ("overview", "search"):
         if not native or client.parent:
             args = {**args, "managed": True}

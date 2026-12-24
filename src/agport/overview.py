@@ -52,6 +52,7 @@ def managed_summary(store, row):
         "parent",
         "context",
         "operation",
+        "queued",
         "permission_mode",
         "effective_permission_mode",
         "permission_fallback",

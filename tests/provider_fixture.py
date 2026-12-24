@@ -90,6 +90,27 @@ def claude():
             permissionMode=claude_mode(),
         )
         exercise(prompt)
+        if prompt.startswith("steer-"):
+            assert streaming and "--replay-user-messages" in args
+            for _ in range(2 if prompt == "steer-two" else 1):
+                message = read()
+                assert message["type"] == "user" and message["message"]["role"] == "user"
+                key = message["uuid"]
+                emit(type="command_lifecycle", command_uuid=key, state="queued")
+                emit(type="user", isReplay=True, uuid="unrelated")
+                emit(**{**message, "parent_tool_use_id": "child", "isReplay": True})
+                if prompt == "steer-late":
+                    emit(type="result", subtype="success", result="early")
+                    emit(type="command_lifecycle", command_uuid=key, state="started")
+                    emit(
+                        type="system",
+                        subtype="init",
+                        session_id=native,
+                        permissionMode=claude_mode(),
+                    )
+                if prompt != "steer-unconfirmed":
+                    emit(**message, isReplay=True)
+                    prompt = message["message"]["content"]
         if prompt.startswith("/compact"):
             trace(compact=prompt)
             assert "--json-schema" not in args
@@ -229,16 +250,44 @@ def codex_socket():
     sock = Path(args[args.index("--listen") + 1].removeprefix("unix://"))
     assert sock.parent.stat().st_mode & 0o077 == 0
     trace(socket=str(sock), server_pid=os.getpid())
+    (sock.parent / "fixture.json").write_text(json.dumps(args))
 
     def handle(conn):
         init = json.loads(conn.recv())
         assert init["method"] == "initialize"
         conn.send(json.dumps({"id": init["id"], "result": {}}))
         assert json.loads(conn.recv())["method"] == "initialized"
-        reply = skill_roots(json.loads(conn.recv()))
-        if "result" in reply:
-            (sock.parent / "fixture.json").write_text(json.dumps(args))
-        conn.send(json.dumps(reply))
+        for raw in conn:
+            msg = json.loads(raw)
+            method, params = msg["method"], msg["params"]
+            if method == "skills/extraRoots/set":
+                conn.send(json.dumps(skill_roots(msg)))
+                continue
+            if method == "thread/loaded/list":
+                result = {"data": ["child", native]}
+            elif method == "thread/read":
+                sid = params["threadId"]
+                result = {
+                    "thread": {
+                        "id": sid,
+                        "source": "vscode",
+                        "status": {"type": "active"},
+                        "parentThreadId": native if sid == "child" else None,
+                    }
+                }
+            elif method == "thread/turns/list":
+                assert params["threadId"] == native
+                result = {"data": [{"status": "inProgress", "id": "pinned"}]}
+            else:
+                assert method == "turn/steer"
+                assert params["threadId"] == native and params["expectedTurnId"] == "pinned"
+                text = params["input"][0]["text"]
+                if text == "reject":
+                    conn.send(json.dumps({"id": msg["id"], "error": {"message": "changed"}}))
+                    continue
+                (sock.parent / "correction").write_text(text)
+                result = {"turnId": "pinned"}
+            conn.send(json.dumps({"id": msg["id"], "result": result}))
 
     with unix_serve(handle, str(sock)) as server:
         server.serve_forever()
@@ -324,6 +373,25 @@ def codex():
             codex_usage("different", 900)
         if prompt != "early":
             emit(id=turn["id"], result=ack)
+        if prompt.startswith("steer-"):
+            for _ in range(2 if prompt == "steer-two" else 1):
+                message = read()
+                assert message["method"] == "turn/steer"
+                params = message["params"]
+                assert params["threadId"] == native and params["expectedTurnId"] == turn_id
+                assert params["input"][0]["type"] == "text"
+                trace(correction=params["input"][0]["text"])
+                emit(id="unrelated", result={"turnId": turn_id})
+                if prompt == "steer-block":
+                    assert read()["method"] == "turn/interrupt"
+                    return
+                if prompt == "steer-reject":
+                    emit(id=message["id"], error={"code": -32602, "message": "turn changed"})
+                elif prompt == "steer-wrong":
+                    emit(id=message["id"], result={"turnId": "other"})
+                elif prompt != "steer-unconfirmed":
+                    emit(id=message["id"], result={"turnId": turn_id})
+                    prompt = params["input"][0]["text"]
         if prompt == "sleep":
             assert read()["method"] == "turn/interrupt"
             return
@@ -366,7 +434,7 @@ def terminal():
     assert sys.stdout.isatty() and os.tcgetpgrp(0) == os.getpgrp()
     assert "-p" not in args and "exec" not in args and "app-server" not in args
     if provider == "codex":
-        assert "--no-daemon" in args or "--remote" in args
+        assert "--remote" in args
         command = json.loads(next(arg[7:] for arg in server_args if arg.startswith("notify=")))
     else:
         hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
@@ -380,6 +448,9 @@ def terminal():
         if prompt == "eof":
             return
         exercise(prompt)
+        if provider == "codex" and (correction := sock.parent / "correction").exists():
+            prompt = correction.read_text()
+            correction.unlink()
         text = answer(prompt, resumed)
         if provider == "codex":
             payload = {
@@ -398,7 +469,12 @@ def terminal():
                 "last_assistant_message": text,
                 "error": "quota exceeded",
             }
-            subprocess.run(command, input=json.dumps(payload).encode(), check=True)
+            response = subprocess.check_output(command, input=json.dumps(payload).encode())
+            if response:
+                data = json.loads(response)["hookSpecificOutput"]
+                assert data["hookEventName"] == event == "Stop"
+                prompt = data["additionalContext"].split("\n", 1)[1]
+                continue
         if prompt == "exit-after":
             return
         data = bytearray()

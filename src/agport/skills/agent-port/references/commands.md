@@ -33,8 +33,11 @@ agp close "$id"
 | `agp context ID --json` | `context(session=ID)` | Read estimated context tokens and window without sending a prompt. |
 | `agp compact ID --json` | `compact(session=ID)` | Start a compaction turn. Save the ID and turn and call `wait`. |
 | `agp new codex --worktree -p "task" --json` | `new(provider="codex", worktree=true, prompt="task")` | Create and start. Omit the prompt to create an idle session. |
-| `agp send ID "task" --json` | `send(session=ID, prompt="task")` | Continue an existing conversation. |
-| `agp wait ID --turn 2 -t 15 --json` | `wait(session=ID, turn=2, timeout=15)` | Retrieve that turn. Repeat MCP waits while running. |
+| `agp send ID "task" --json` | `send(session=ID, prompt="task")` | Start if idle, otherwise steer or queue. Save `action` and `turn`. |
+| `agp send ID "task" --new-turn --json` | `send(session=ID, prompt="task", new_turn=true)` | Require an idle worker. |
+| `agp send ID "focus on X" --steer --turn 1 --json` | `steer(session=ID, prompt="focus on X", turn=1)` | Correct a running PTY or Codex/Claude protocol prompt. Check `steers` on the same turn. |
+| `agp send ID "review" --queue --turn 1 --json` | `queue(session=ID, prompt="review", turn=1)` | Reserve a separate turn after running work succeeds. Wait on the returned number. |
+| `agp wait ID --turn 2 -t 15 --json` | `wait(session=ID, turn=2, timeout=15)` | Retrieve that turn. Repeat MCP waits while running or queued. |
 | `agp logs ID --after 0 --limit 8 --json` | `events(session=ID, after=0, limit=8)` | Read forward from a sequence number. Only CLI logs default to the tail. |
 | `agp diff ID` | `diff(session=ID)` | Read Git status and tracked edits. |
 | `agp interrupt ID` | `interrupt(session=ID)` | Cancel the current turn. Add `--tree` or `tree=true` to include descendants. |
@@ -46,6 +49,7 @@ MCP examples use named arguments. Send a JSON object such as `{"session":"abc123
 - For `new`, choose `codex`, `claude`, `agy` or `echo`. Optional flags include `--backend MODE`, `-n NAME`, `-m MODEL` and operator-only `-C DIR`. MCP uses `backend`, `name`, `model` and absolute `cwd`. Children inherit their parent's workspace.
 - Codex and Antigravity (`agy`) default to `protocol` and Claude to `exec`. All three support `pty`. Echo accepts only `exec`. Backend selection applies to one session, including after a restart. Choose it on creation or adoption. With Python use `Client().providers(check=True)`, `Session.create("agy", backend="pty")` or `parent.spawn("claude", backend="protocol")`.
 - Read a multiline prompt with `agp new claude -p -` or `agp send ID -` from stdin. Prompts must contain non-whitespace text and fit in 250,000 characters.
+- For managed IDs or names, `send`, `steer` and `queue` accept a `turn` guard that must match the running turn. Python `session.send(text, new_turn=True)` requires idle. `session.steer("focus on X", turn=1)` and `session.queue("review", turn=1)` return receipts and set the target of `session.wait()`. Use `Client().wait(session.id, turn=1)` to read delivery status. A valid effort override requires a separate turn.
 - Use `--wait` on managed `new` or `send` to print the answer, or the turn record with `--json`. For long jobs, dispatch with `--json` first and save the returned ID and turn before calling `wait`. A timeout alone gives no structured session ID.
 - `agp attach ID --after SEQ --json` follows events across turns. Ctrl-C detaches. Prefer bounded reads in automation.
 - For operators, `agp ls` and Python `Client().list(native=True)` also include open native sessions. Add `-a` or `--all` to either CLI listing to include closed managed sessions. MCP `list(all=true)` includes open and closed managed sessions. Managed agents can only list descendants.

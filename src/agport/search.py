@@ -51,7 +51,7 @@ def candidates(provider, token):
 def journal_hit(db, row, pattern, since):
     events = db.execute(
         "SELECT seq, turn, at, kind, text FROM events WHERE session=? AND at>=? "
-        "AND kind IN ('prompt','message') ORDER BY seq DESC",
+        "AND kind IN ('prompt','steer','message') ORDER BY seq DESC",
         (row["id"], since),
     )
     for seq, turn, at, kind, text in events:

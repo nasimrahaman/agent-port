@@ -235,9 +235,11 @@ env = {{ FORWARD = "${{UNSET_MCP_VAR}}" }}
                     for secret in (DB, TOKEN):
                         self.assertNotIn(secret, spec.env.values())
                         self.assertNotIn(secret, str(spec.argv))
+                        self.assertNotIn(secret, str(spec.codex_server))
                         self.assertNotIn(secret, str(row))
                     if provider == "codex":
-                        config = "\n".join(a for a in spec.argv if a.startswith("mcp_servers."))
+                        args = spec.codex_server or spec.argv
+                        config = "\n".join(a for a in args if a.startswith("mcp_servers."))
                         servers = tomllib.loads(config)["mcp_servers"]
                         self.assertEqual(servers["db"]["default_tools_approval_mode"], "approve")
                         self.assertNotIn("default_tools_approval_mode", servers["remote"])

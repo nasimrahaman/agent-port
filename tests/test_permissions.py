@@ -54,6 +54,11 @@ class AutoMode(PortTestCase):
                         self.assertEqual(params["approvalsReviewer"], "auto_review")
                         self.assertEqual(params["sandbox"], "workspace-write")
                         self.assertIn("denied", [e["kind"] for e in s.events()])
+                    elif provider == "codex" and backend == "pty":
+                        self.assertIn("--remote", args)
+                        server = next(a for a in self.recorded("argv") if "--listen" in a)
+                        self.assertIn('approvals_reviewer="auto_review"', server)
+                        self.assertIn('sandbox_mode="workspace-write"', server)
                     elif provider == "codex":
                         self.assertIn("--approve-for-me", args)
                         self.assertNotIn("never", args)

@@ -102,14 +102,23 @@ def parser():
     )
     new.add_argument("--worktree", action="store_true", help="create a Git worktree from HEAD")
     new.add_argument("-p", "--prompt", help="initial prompt, or - for stdin")
-    send = command("send", "send to a managed, saved or live session")
+    send = command("send", "start a turn, steer running work or queue when steering is unavailable")
     send.add_argument(
         "session",
         help="managed ID or name, claude:ID, codex:ID or agy:ID (saved sessions are adopted)",
     )
     send.add_argument("prompt", help="message, or - for stdin")
     send.add_argument("--effort", help="override effort for this managed exec or protocol turn")
-    send.add_argument(
+    delivery = send.add_mutually_exclusive_group()
+    delivery.add_argument(
+        "--steer", action="store_true", help="only correct a running, steerable prompt"
+    )
+    delivery.add_argument(
+        "--queue", action="store_true", help="reserve a separate turn or start immediately if idle"
+    )
+    delivery.add_argument("--new-turn", action="store_true", help="require an idle managed session")
+    send.add_argument("--turn", type=int, help="require this active managed turn")
+    delivery.add_argument(
         "--tmux",
         action="store_true",
         help="paste into an idle external Claude tmux pane and press Enter",
@@ -381,6 +390,8 @@ def print_overview(page, as_json):
         )
         if row.get("prompt"):
             print(f"    prompt  {row['prompt']}")
+        if row.get("queued"):
+            print(f"    queued  {row['queued']}")
         if row.get("context"):
             print(f"    context {describe_context(row['context'])}")
         if mode := row.get("effective_permission_mode"):
@@ -607,10 +618,21 @@ def execute(a):
                     prompt,
                     effort=a.effort,
                     tmux=a.tmux,
+                    steer=a.steer,
+                    queue=a.queue,
+                    new_turn=a.new_turn,
+                    turn=a.turn,
                     wait=a.wait,
                     timeout=a.timeout,
                 )
-                if "action" in row and not a.wait:
+                if row.get("action") == "rejected":
+                    output(row, a.json)
+                    return 1
+                if (
+                    "action" in row
+                    and not a.wait
+                    and not (row["action"] == "started" and "turn" in row)
+                ):
                     return output(row, a.json)
             if not a.wait:
                 output(row if a.json else row["id"], a.json)
@@ -625,6 +647,13 @@ def execute(a):
                 turn_id=a.turn_id,
                 after=a.after,
             )
+        if not a.json:
+            for steer in result.get("steers", []):
+                if steer["delivery"] in ("unconfirmed", "rejected"):
+                    print(
+                        f"agp: steer {steer['seq']} {steer['delivery']}. Check logs before retrying.",
+                        file=sys.stderr,
+                    )
         if not a.json and result.get("permission_mode") == "auto":
             if reason := result.get("permission_fallback"):
                 print(f"agp: {reason}", file=sys.stderr)

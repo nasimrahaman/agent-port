@@ -15,7 +15,9 @@ class Interactive:
         # agy loads hooks.json from the same private workspace as MCP and rules.
         # Its --settings flag does not install command hooks.
         handler = {"type": "command", "command": shlex.join(callback)}
-        hooks = {"agent-port": {"PreInvocation": [handler], "Stop": [handler]}}
+        hooks = {
+            "agent-port": {name: [handler] for name in ("PreInvocation", "PostInvocation", "Stop")}
+        }
         path = Path(spec.workspace.name) / ".agents" / "hooks.json"
         path.write_text(json.dumps(hooks), encoding="utf-8")
         self.result = result
