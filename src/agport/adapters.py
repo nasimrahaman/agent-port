@@ -15,7 +15,7 @@ class Adapter:
     base_url: str
     backends: tuple[str, ...] = BACKENDS
     options: tuple[str, ...] = ()
-    permission_modes: tuple[str, ...] = ("default", "auto")
+    permission_modes: tuple[str, ...] = ("default", "auto", "workspace", "bypass")
     compact: bool = True
     launch_effort: bool = True
 
@@ -46,6 +46,7 @@ class Claude(Adapter):
             structured=bool(session.get("output_schema")),
             compact=session.get("operation") == "compact",
             channel=worker.steering,
+            permission_mode=session.get("permission_mode"),
         )
 
 
@@ -60,7 +61,7 @@ class Codex(Adapter):
 
         if worker.codex:
             return await worker.codex.run(session, prompt, emit, worker.steering)
-        return await codex_exec(worker.proc, prompt, emit)
+        return await codex_exec(worker.proc, prompt, emit, session.get("permission_mode"))
 
 
 class Antigravity(Adapter):

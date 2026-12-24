@@ -7,9 +7,9 @@ description: Coordinate persistent local Codex, Claude Code and Antigravity sess
 
 On `new` or `adopt` repeat `--skill DIR` and `--mcp NAME`. Delegate by name.
 
-Auto review is standard. Check `effective_permission_mode` on `wait`. Use `--permission-mode default` for provider settings.
+`--permission-mode` defaults to `auto`. Choose `default`, `workspace` or operator-approved `bypass` only as directed. Check `effective_permission_mode`.
 
-Run `agp providers --check --json`. Use `--backend protocol` for reuse or `pty` for `agp attach ID -i`.
+Run `agp providers --check --json`. Use `--backend protocol` for reuse or `pty` to attach.
 
 1. **Check progress.** Use `agp overview --json` or MCP `overview`. Check attention first. Search with `agp search "phrase" --json`. Verify provider, directory and parent before reuse.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Use `agy` for Antigravity, `claude` for Claude or `echo` offline. Scope workers with `--instructions`, `--effort high`, `--max-runtime 600` and `--max-children 0` for leaves. See `--endpoint`, `--output-schema`, `--add-dir`. Save **id and turn**.

@@ -265,6 +265,7 @@ class Endpoints:
 
     def environment(self, provider=None):
         env = os.environ.copy()
+        env.pop("AGP_ALLOW_BYPASS", None)
         for name in self.references:
             env.pop(name, None)
         for other, key in KEYS.items():

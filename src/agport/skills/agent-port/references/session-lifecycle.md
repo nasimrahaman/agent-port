@@ -26,6 +26,8 @@ Choose settings on `new` and inspect them with `agp show ID --json`. AGP reappli
 
 Children inherit `max_children` and `max_runtime` and can lower either. The daemon's limits always apply. Request extra directories explicitly from the parent's `add_dirs` list. Each turn has its own runtime limit. To interrupt a whole subtree use `agp interrupt ID --tree`.
 
+Same-provider children inherit `permission_mode`. Cross-provider children use `auto`. Children cannot change modes. A saved bypass session still needs the running daemon's opt-in to resume or compact. Live external sessions retain their own permissions.
+
 ## Native conversations
 
 Use these operations only in the operator's scope. Injected tools can manage descendants only. Standalone `agp mcp --native` adds `discover`, `inspect`, `adopt`, `native_send` and `native_interrupt`.

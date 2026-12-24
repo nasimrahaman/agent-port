@@ -81,6 +81,7 @@ class Terminal:
         return ["-c", "notify=" + json.dumps(command)]
 
     async def start(self, spec, session, prompt):
+        self.permission_mode = session.get("permission_mode")
         if not shutil.which(spec.argv[0], path=spec.env.get("PATH")):
             raise PortError(f"Missing executable: {spec.argv[0]}")
         helper = [sys.executable, "-m", "agport.terminal"]
@@ -215,7 +216,7 @@ class Terminal:
             emit("native", result["native"])
             self.native_id = result["native"]
         if "permission_mode" in result:
-            emit("permission", permissions.claude(result["permission_mode"]))
+            emit("permission", permissions.claude(result["permission_mode"], self.permission_mode))
         if result.get("interrupted"):
             raise ProviderInterrupted("Interactive turn interrupted")
         if result.get("error"):

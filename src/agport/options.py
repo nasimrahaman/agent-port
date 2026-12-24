@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from . import session_skills
+from . import permissions, session_skills
 from .adapters import ADAPTERS
 from .common import EFFORTS, PortError, session_options
 
@@ -82,6 +82,7 @@ async def validate_options(provider, backend, parent, child_limit, options):
         from .agy import validate
 
         validate(options, parent)
+    permissions.check_bypass(options)
     if "effort" in options:
         check_effort(provider, options["effort"])
     if "skills" in options or "skill_mode" in options:

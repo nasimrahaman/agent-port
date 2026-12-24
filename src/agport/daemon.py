@@ -19,6 +19,7 @@ from . import (
     mcp_registry,
     native,
     native_wait,
+    permissions,
     providers,
     session_skills,
     transport,
@@ -181,13 +182,21 @@ class Port:
                 guidance += "\n\n" + session["instructions"]
             session = {**session, "instructions": guidance}
         compact = session["operation"] == "compact"
-        auto = session.get("permission_mode") == "auto"
+        requested = session.get("permission_mode")
+        track_mode = requested in permissions.TRACKED
         observed = None
+        sandbox_denied = False
 
         def emit(kind, text):
-            nonlocal observed
+            nonlocal observed, sandbox_denied
+            if (
+                kind == "denied"
+                and session["provider"] == "codex"
+                and text == permissions.SANDBOX_DENIED
+            ):
+                sandbox_denied = True
             if kind == "permission":
-                if not auto or not text or observed == text:
+                if not track_mode or not text or observed == text:
                     return
                 observed = text
                 worker.permission = text
@@ -236,21 +245,34 @@ class Port:
             if not isinstance(answer, str) or len(answer) > 500000:
                 raise PortError("Invalid or oversized provider answer")
             answer = endpoint.redact(answer)
-            if not compact and (schema := session.get("output_schema")):
-                await asyncio.to_thread(validate_answer, schema, answer)
             # PTYs have no usage events. Codex exec reports cumulative usage,
             # so use the latest token_count in the provider's own transcript.
-            if session["backend"] == "pty" or (
-                session["backend"] == "exec" and session["provider"] == "codex" and not worker.codex
+            # A sandbox denial can also hide the host error from the event stream.
+            if (
+                sandbox_denied
+                or session["backend"] == "pty"
+                or (
+                    session["backend"] == "exec"
+                    and session["provider"] == "codex"
+                    and not worker.codex
+                )
             ):
                 native_id = self.store.get(sid)["native_id"]
-                usage, permission = await asyncio.to_thread(
-                    context.turn_metadata, session["provider"], native_id, started if auto else None
+                metadata = await asyncio.to_thread(
+                    context.turn_metadata,
+                    session["provider"],
+                    native_id,
+                    started,
+                    requested=requested,
                 )
-                if usage:
-                    emit("context", usage)
+                if metadata.usage and not worker.codex:
+                    emit("context", metadata.usage)
                 if not observed:
-                    emit("permission", permission)
+                    emit("permission", metadata.permission)
+                if metadata.sandbox_error:
+                    raise PortError(metadata.sandbox_error)
+            if not compact and (schema := session.get("output_schema")):
+                await asyncio.to_thread(validate_answer, schema, answer)
             keep = (
                 session["backend"] != "exec"
                 and not (channel and channel.unconfirmed)
@@ -337,6 +359,8 @@ class Port:
 
     def send(self, session, prompt, *, source=None, effort=None, operation="send", queue=False):
         check_prompt(prompt, session["backend"], session["provider"])
+        # A saved or adopted session may outlive the daemon that granted bypass.
+        permissions.check_bypass(session)
         session = {**session, "operation": operation}
         if effort is not None:
             if session["backend"] == "pty" or session["provider"] == "echo":

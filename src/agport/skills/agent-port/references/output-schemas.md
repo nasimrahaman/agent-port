@@ -62,9 +62,9 @@ For a corrected turn, `steers` is an array of `{seq, delivery}` records. A `stee
 
 Event kinds include `created`, `adopted`, `prompt`, `native`, `effort_default` (Codex resume settings), `tool`, `denied`, `message`, terminal turn statuses and `closed`. Managed sequence numbers are shared across sessions. Use the last returned `seq` as the next exclusive `after` for that session. An empty page leaves the cursor unchanged. Limits are 1–500. Size limits may shorten pages.
 
-## Automatic permission review
+## Permission modes
 
-`permission_mode` is the requested session setting. For `auto`, `wait` reports `effective_permission_mode` for the specified turn. `show`, `ls` and `overview` give the latest observation. `unknown` means unverified. A confirmed fallback includes `permission_fallback` and triggers attention even if the answer succeeded. A `permission` event stores the observation as JSON in `text`. A new worker must confirm the mode again.
+`permission_mode` is the requested session setting. For `auto`, `workspace` and `bypass`, `wait` reports `effective_permission_mode` for the specified turn. `show`, `ls` and `overview` give the latest observation. `unknown` means unverified. A confirmed fallback includes `permission_fallback` and triggers attention even if the answer succeeded. A `permission` event stores the observation as JSON in `text`. A new worker must confirm the mode again.
 
 ## Context usage
 

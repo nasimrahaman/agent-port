@@ -54,6 +54,7 @@ class NativeCase(unittest.TestCase):
             AGP_HOME=str(self.root / "port"),
             AGP_PARENT="",
             AGP_MAX_JOBS="1",
+            AGP_ALLOW_BYPASS="",
             AGP_FIXTURE_CLAUDE_ID=CLAUDE,
             AGP_FIXTURE_CODEX_ID=CODEX,
             PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],

@@ -70,7 +70,7 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | CLI | Python and MCP | Meaning |
 | --- | --- | --- |
 | `--effort high` | `effort="high"` | Session default on creation. On `send`, override only that turn by managed ID or name on `exec` or `protocol`. |
-| `--permission-mode default` | `permission_mode="default"` | Use the provider's settings. Omit for automatic review on Codex, Claude and agy. Applies to operator `new` or `adopt`. |
+| `--permission-mode workspace` | `permission_mode="workspace"` | Operator `new` or `adopt` accepts `auto`, `default`, `workspace` or opt-in `bypass` on Codex, Claude and agy. |
 | `--instructions TEXT` | `instructions="Review only."` | Append standing instructions at provider startup, including resumes. Keep task input in `prompt`. |
 | `--skill DIR` | `skills=["./skills/review"]` | Assign a skill on `new` or `adopt`. Repeat for more. Children can pass along selected names. |
 | `--skill-mode mcp` | `skill_mode="mcp"` | Select AGP's compatibility reader. The default for new assignments is `native`. |
@@ -91,7 +91,11 @@ Codex, Claude and Antigravity accept provider settings. Echo accepts only the li
 
 Codex auto requests workspace-write with on-request approvals and automatic review. Claude and agy request their native auto modes. Review can deny actions. To respect provider settings such as a read-only Codex profile, use `agp new codex --permission-mode default`, `Session.create("codex", permission_mode="default")` or standalone MCP `new` or `adopt` with `permission_mode="default"`. Adoption needs `agp mcp --native`.
 
-Read `effective_permission_mode` on the turn. Only `auto` confirms automatic review. If the provider fell back, read `permission_fallback` and check the result before taking further action. A missing signal gives `unknown`.
+`workspace` requests Codex workspace-write with approvals set to `never`, Claude `acceptEdits` or agy `accept-edits`. These offer different protections. Tools can still be denied.
+
+`bypass` requests Codex danger-full-access with approvals set to `never` or Claude and agy `--dangerously-skip-permissions`. Only use it with explicit authorization on an isolated host. The daemon must have started with `AGP_ALLOW_BYPASS=1`. The same grant is required for agy `--tool-permission always-proceed`. A denial never authorizes switching to bypass.
+
+Read `effective_permission_mode` on the turn. A match confirms the request. If the provider fell back, read `permission_fallback` and check the result before taking further action. A missing signal gives `unknown`.
 
 ## Named MCP servers
 

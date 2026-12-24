@@ -3,6 +3,7 @@
 import asyncio
 import io
 import time
+from typing import NamedTuple
 
 from . import native, permissions
 from .common import PortError
@@ -100,39 +101,48 @@ def from_record(item, row):
     return None
 
 
+class TurnMetadata(NamedTuple):
+    usage: dict | None = None
+    permission: dict | None = None
+    sandbox_error: str | None = None
+
+
 def transcript(item, uuid=None):
-    return _metadata(item, uuid, None)[0]
+    return _metadata(item, uuid, None).usage
 
 
-def _metadata(item, uuid, since):
+def _metadata(item, uuid, since, requested="auto"):
     if item.provider == "agy":
         from .agy_native import context_usage
 
-        return context_usage(item), None
+        return TurnMetadata(context_usage(item))
     window, _ = tail(item)
-    latest = mode = None
+    latest = mode = error = None
+    calls = set()
     if window:
         for _, _, row in native.records(window):
             if uuid and row.get("uuid") != uuid:
                 continue
             latest = from_record(item, row) or latest
             if since is not None:
-                mode = permissions.from_record(item, row, since, mode)
-    return latest, mode
+                if item.provider == "codex" and requested != "bypass":
+                    error = error or permissions.rollout_error(row, since, calls)
+                mode = permissions.from_record(item, row, since, mode, requested)
+    return TurnMetadata(latest, mode, error)
 
 
 def lookup(provider, native_id, uuid=None):
-    return turn_metadata(provider, native_id, None, uuid=uuid)[0]
+    return turn_metadata(provider, native_id, None, uuid=uuid).usage
 
 
-def turn_metadata(provider, native_id, since, *, uuid=None):
+def turn_metadata(provider, native_id, since, *, uuid=None, requested="auto"):
     """Use the same bounded transcript read for usage and current-turn evidence."""
     if not native_id or not native.UUID.fullmatch(native_id):
-        return None, None
+        return TurnMetadata()
     try:
-        return _metadata(native.resolve(provider + ":" + native_id), uuid, since)
+        return _metadata(native.resolve(provider + ":" + native_id), uuid, since, requested)
     except (OSError, PortError):
-        return None, None
+        return TurnMetadata()
 
 
 async def fill_missing(rows):

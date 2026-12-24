@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .adapters import ADAPTERS
 from .common import DEFAULT_BACKENDS, DEFAULT_PERMISSION_MODE, PortError, select_backend
+from .permissions import TRACKED
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -79,7 +80,7 @@ def session_record(row, settings=None):
     if result["provider"] in ADAPTERS and result["closed"] is None:
         # Older sessions may have no saved mode. Leave historical turn records intact.
         result.setdefault("permission_mode", DEFAULT_PERMISSION_MODE)
-    if result.get("permission_mode") == "auto":
+    if result.get("permission_mode") in TRACKED:
         result.setdefault("effective_permission_mode", "unknown")
     return result
 
@@ -258,7 +259,7 @@ class Store:
 
     def start(self, sid, number, prompt, *, effort=None, operation="send", permission_mode=None):
         permissions = {"permission_mode": permission_mode}
-        if permission_mode == "auto":
+        if permission_mode in TRACKED:
             permissions["effective_permission_mode"] = "unknown"
         with self.db:
             result = self.db.execute(
