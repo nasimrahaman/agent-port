@@ -63,6 +63,7 @@ class Client:
         instructions=None,
         skills=None,
         skill_mode=None,
+        mcp=None,
         output_schema=None,
         max_runtime=None,
         max_children=None,
@@ -111,6 +112,7 @@ class Client:
             "instructions": instructions,
             "skills": session_skills.paths(skills, scoped=bool(self.parent)),
             "skill_mode": skill_mode,
+            "mcp": mcp,
             "output_schema": output_schema,
             "max_runtime": max_runtime,
             "max_children": max_children,
@@ -185,7 +187,7 @@ class Client:
     def inspect(self, ref, *, after=None, limit=30):
         return self.call("inspect", session=ref, after=after, limit=limit)
 
-    def adopt(self, ref, *, name=None, backend=None, skills=None, skill_mode=None):
+    def adopt(self, ref, *, name=None, backend=None, skills=None, skill_mode=None, mcp=None):
         return self.call(
             "adopt",
             session=ref,
@@ -193,6 +195,7 @@ class Client:
             backend=backend,
             skills=session_skills.paths(skills),
             skill_mode=skill_mode,
+            mcp=mcp,
         )
 
     def context(self, session):
@@ -319,9 +322,13 @@ class Session:
         return session
 
     @classmethod
-    def adopt(cls, ref, *, name=None, client=None, backend=None, skills=None, skill_mode=None):
+    def adopt(
+        cls, ref, *, name=None, client=None, backend=None, skills=None, skill_mode=None, mcp=None
+    ):
         client = client or Client()
-        row = client.adopt(ref, name=name, backend=backend, skills=skills, skill_mode=skill_mode)
+        row = client.adopt(
+            ref, name=name, backend=backend, skills=skills, skill_mode=skill_mode, mcp=mcp
+        )
         return cls(row["id"], client=client)
 
     def spawn(self, provider, **options):

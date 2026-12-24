@@ -10,8 +10,8 @@ from pathlib import Path
 
 from . import context, session_skills
 from .common import PortError, ProviderInterrupted, home
-from .endpoints import private_file
-from .providers import receive, write
+from .config import private_file
+from .providers import receive, write, write_config
 
 MODES = ("default", "workspace", "accept-edits", "auto", "plan", "bypass")
 TOOL_PERMISSIONS = ("request-review", "strict", "proceed-in-sandbox", "always-proceed")
@@ -22,7 +22,7 @@ DENIAL = re.compile(
 )
 
 
-def servers(path):
+def servers(path, named=()):
     if not path:
         return {}
     if not isinstance(path, str) or not Path(path).is_absolute() or "\0" in path:
@@ -38,6 +38,8 @@ def servers(path):
     ):
         raise PortError("Expected a JSON object with mcpServers")
     for name, spec in config["mcpServers"].items():
+        if isinstance(named, (list, tuple)) and name in named:
+            raise PortError("Duplicate MCP server in --mcp-config and --mcp")
         if name.lower() == "agp" or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name):
             raise PortError("Invalid MCP server name or reserved name agp")
         if not isinstance(spec, dict) or not any(
@@ -83,7 +85,7 @@ def validate(options, parent):
                 options[key] = parent[key]
     check_bypass(options)
     if "mcp_config" in options:
-        servers(options["mcp_config"])
+        servers(options["mcp_config"], options.get("mcp") or ())
 
 
 def command(session, spec, server, hint, effort, prompt):
@@ -120,7 +122,8 @@ def command(session, spec, server, hint, effort, prompt):
         argv.append("--sandbox")
     if permission := session.get("tool_permission"):
         settings["toolPermission"] = permission
-    allow = ["mcp(agp/*)", *session.get("allowed_tools", [])]
+    allow = [f"mcp({name}/*)" for name in spec.approved]
+    allow.extend(session.get("allowed_tools", []))
     settings["permissions"] = {"allow": allow}
     if deny := session.get("disallowed_tools"):
         settings["permissions"]["deny"] = deny
@@ -130,14 +133,14 @@ def command(session, spec, server, hint, effort, prompt):
 
     # In 1.6 --settings rejects mcpServers. An extra workspace loads the
     # documented .agents files without touching the user's repo or home.
-    extra = servers(session.get("mcp_config"))
+    extra = servers(session.get("mcp_config"), session.get("mcp", ()))
     spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="agy-")
     config = Path(spec.workspace.name) / ".agents"
     (config / "rules").mkdir(parents=True)
     if session_skills.native(session):
         session_skills.stage(session["skills"], config / "skills")
-    (config / "mcp_config.json").write_text(
-        json.dumps({"mcpServers": {**extra, "agp": server}}), encoding="utf-8"
+    write_config(
+        config / "mcp_config.json", {"mcpServers": {**extra, **spec.servers, "agp": server}}
     )
     (config / "rules" / "agent-port.md").write_text(
         "---\ntrigger: always_on\n---\n" + hint + "\n\n" + session.get("instructions", ""),

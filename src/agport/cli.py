@@ -189,6 +189,12 @@ def parser():
     for p in (new, adopt):
         p.add_argument("--backend", choices=BACKENDS, help="execution mode for this session")
         p.add_argument(
+            "--mcp",
+            action="append",
+            metavar="NAME",
+            help="assign a registered MCP server (repeatable, see agp mcp ls)",
+        )
+        p.add_argument(
             "--skill",
             dest="skills",
             action="append",
@@ -221,10 +227,42 @@ def parser():
     command("start", "start the daemon or upgrade an older one when idle")
     command("status", "inspect versions and pending upgrades without starting or restarting")
     command("stop", "stop the daemon and interrupt running turns")
-    mcp = sub.add_parser("mcp", help="serve tools over standard input/output")
+    mcp = sub.add_parser(
+        "mcp",
+        help="serve AGP tools over stdio or manage named MCP servers",
+        description="Run without a subcommand to serve AGP tools over stdio.",
+        usage="agp mcp [--native] | agp mcp {add,ls,remove} ...",
+    )
     mcp.add_argument(
         "--native", action="store_true", help="also allow access to native history and controls"
     )
+    registry = mcp.add_subparsers(dest="action")
+    add = registry.add_parser(
+        "add",
+        help="register a local command or Streamable HTTP URL",
+        description="Register a trusted server. Put the executable and all its arguments after --.",
+        usage="agp mcp add NAME [options] (--url URL | -- COMMAND [ARG ...])",
+    )
+    add.add_argument("name")
+    add.add_argument("--url", help="Streamable HTTP MCP endpoint")
+    add.add_argument("--bearer-token-env", metavar="VAR", help="daemon variable with HTTP token")
+    add.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="KEY[=SOURCE_VAR]",
+        help="forward a daemon variable to the stdio server (repeatable)",
+    )
+    add.add_argument(
+        "--approve-tools",
+        action="store_true",
+        help="allow unattended calls to all tools on this trusted server",
+    )
+    remove = registry.add_parser("remove", help="remove a server from the local registry")
+    remove.add_argument("name")
+    listing = registry.add_parser("ls", help="list registered servers without launching them")
+    for p in (add, remove, listing):
+        p.add_argument("--json", action="store_true", help="print machine-readable output")
     web = sub.add_parser("dashboard", help="run a read-only local dashboard")
     web.add_argument(
         "--native",
@@ -409,6 +447,31 @@ def read_schema(path):
     return schema
 
 
+def manage_mcp(a):
+    from . import mcp_registry
+
+    if a.native:
+        raise PortError("--native applies only to the AGP stdio server")
+    if a.action == "ls":
+        rows = mcp_registry.listing()
+        if a.json:
+            return output(rows, True)
+        if not rows:
+            return print("No registered MCP servers. See agp mcp add --help")
+        for row in rows:
+            approval = "approved" if row["approve_tools"] else "provider default"
+            print(f"{row['name']:24} {row['transport']:8} {approval}")
+        return
+    spec = None
+    if a.action == "add":
+        spec = mcp_registry.definition(
+            a.executable, a.url, a.env, a.bearer_token_env, a.approve_tools
+        )
+    row = mcp_registry.edit(a.name, spec)
+    verb = "Registered" if spec else "Removed"
+    return output(row if a.json else f"{verb} MCP server {a.name}", a.json)
+
+
 def execute(a):
     op = a.command
     if op == "skill":
@@ -421,6 +484,8 @@ def execute(a):
             {"topic": a.topic, "topics": TOPICS, "text": text} if a.json else text, a.json
         )
     if op == "mcp":
+        if a.action:
+            return manage_mcp(a)
         from .mcp import serve
 
         return serve(Client(), native=a.native)
@@ -469,7 +534,12 @@ def execute(a):
         return inspect_native(client, a)
     if op == "adopt":
         row = client.adopt(
-            a.session, name=a.name, backend=a.backend, skills=a.skills, skill_mode=a.skill_mode
+            a.session,
+            name=a.name,
+            backend=a.backend,
+            skills=a.skills,
+            skill_mode=a.skill_mode,
+            mcp=a.mcp,
         )
         return output(row if a.json else row["id"], a.json)
     if op == "ls":
@@ -504,6 +574,7 @@ def execute(a):
                     instructions=a.instructions,
                     skills=a.skills,
                     skill_mode=a.skill_mode,
+                    mcp=a.mcp,
                     output_schema=read_schema(a.output_schema)
                     if a.output_schema is not None
                     else None,
@@ -580,7 +651,14 @@ def execute(a):
 
 
 def main():
-    args = parser().parse_args()
+    argv = sys.argv[1:]
+    executable = []
+    # Keep server flags opaque to argparse, including its own --help and --json.
+    if argv[:2] == ["mcp", "add"] and "--" in argv:
+        split = argv.index("--")
+        argv, executable = argv[:split], argv[split + 1 :]
+    args = parser().parse_args(argv)
+    args.executable = executable
     try:
         sys.exit(execute(args))
     except (PortError, TimeoutError, ValueError, OSError) as exc:

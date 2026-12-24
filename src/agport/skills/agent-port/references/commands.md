@@ -69,6 +69,7 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--instructions TEXT` | `instructions="Review only."` | Append standing instructions at provider startup, including resumes. Keep task input in `prompt`. |
 | `--skill DIR` | `skills=["./skills/review"]` | Assign a skill on `new` or `adopt`. Repeat for more. Children can pass along selected names. |
 | `--skill-mode mcp` | `skill_mode="mcp"` | Select AGP's compatibility reader. The default for new assignments is `native`. |
+| `--mcp docs` | `mcp=["docs"]` | Assign a registered MCP server on `new` or `adopt`. Repeat for more. |
 | `--output-schema FILE` | `output_schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` | Request and validate a JSON object every turn. Read `output` from the completed turn. Use `exec` or `protocol`. |
 | `--max-runtime 600` | `max_runtime=600` | Positive seconds until AGP interrupts each turn, including provider startup. |
 | `--max-children 0` | `max_children=0` | Maximum open direct AGP children. Zero makes a leaf. Closing a child frees a slot. |
@@ -78,6 +79,13 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--base-url https://gateway.example/v1 --api-key-env MY_KEY` | `base_url="https://gateway.example/v1", api_key_env="MY_KEY"` | Operator only. Use a daemon variable name or `--api-key-file PATH` (`api_key_file`) instead of a named profile. Never paste a key value. |
 
 Codex, Claude and Antigravity accept provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
+
+## Named MCP servers
+
+- Operators can look up aliases with `agp mcp ls --json` or standalone MCP `list_mcp()`. Registration is local to `$AGP_HOME/config.toml`, mode 0600. Bare `agp mcp` serves AGP's own stdio tools.
+- To register a trusted command, use `agp mcp add postgres --env DATABASE_URI=POSTGRES_URI -- /absolute/path/to/server`. Put arguments after the executable. For Streamable HTTP, use `agp mcp add docs --url https://docs.example.org/mcp --bearer-token-env DOCS_TOKEN`. Reference daemon startup variables by name. Never include secret values in commands. Registration neither installs nor starts a server.
+- Use `agp new codex --mcp postgres --mcp docs`, `Session.create("codex", mcp=["postgres", "docs"])` or `new(provider="codex", mcp=["postgres","docs"])`. Only use assigned names in a child, e.g. `parent.spawn("agy", mcp=["docs"])`. Injected `new` enumerates the available subset. Omission delegates none.
+- AGP reloads definitions on each turn. `agp mcp remove NAME` makes future turns using that name fail until restored. Provider tool permissions apply. The operator can preapprove every tool on a trusted server with `--approve-tools` at registration. This affects all its sessions. Use a scoped account.
 
 ## Session skills
 

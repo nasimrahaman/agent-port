@@ -15,6 +15,7 @@ from . import (
     __version__,
     claude_live,
     context,
+    mcp_registry,
     native,
     native_wait,
     providers,
@@ -32,8 +33,9 @@ from .common import (
     frame,
     select_backend,
 )
+from .config import host
 from .control import control
-from .endpoints import Endpoints, host
+from .endpoints import Endpoints
 from .options import check_effort, validate_answer, validate_options
 from .overview import overview, report
 from .readiness import check_providers
@@ -396,6 +398,8 @@ class Port:
         sid = secrets.token_hex(6)
         branch = None
         if worktree:
+            if provider == "echo":
+                self.endpoints.read()
             branch = "agp/" + sid
             path = self.root / "worktrees" / sid
             path.parent.mkdir(exist_ok=True)
@@ -510,6 +514,9 @@ class Port:
             options = await asyncio.to_thread(
                 session_skills.settings, args.get("skills"), args.get("skill_mode")
             )
+        if op == "adopt" and args.get("mcp") is not None:
+            _, registry = self.endpoints.read()
+            options = {**(options or {}), "mcp": list(mcp_registry.select(registry, args["mcp"]))}
         # Decide once under the same lock as explicit adoption and close. A failed
         # live request may already have reached Codex. Never retry it as a resume.
         async with self.registry:
@@ -524,7 +531,11 @@ class Port:
                     row = self.store.get(owner)
                     if args.get("backend") not in (None, row["backend"]):
                         raise PortError("Existing session uses a different backend")
-                    if options is not None and options.get("skills", []) != row.get("skills", []):
+                    if args.get("mcp") is not None and options["mcp"] != row.get("mcp", []):
+                        raise PortError("Existing session uses different MCP servers")
+                    if args.get("skills") is not None and options.get("skills", []) != row.get(
+                        "skills", []
+                    ):
                         raise PortError("Existing session uses different skills")
                     if args.get("skill_mode") not in (None, row.get("skill_mode", "mcp")):
                         raise PortError("Existing session uses a different skill_mode")
@@ -679,6 +690,7 @@ class Port:
         if op in ("send", "send_with_effort"):
             return self.send(row, args["prompt"], effort=args.get("effort"))
         if op == "diff":
+            self.endpoints.read()
             return await diff(row["cwd"], self.endpoints.environment())
         if op == "wait":
             number = args.get("turn", row["turn"])

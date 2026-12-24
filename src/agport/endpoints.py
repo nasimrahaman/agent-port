@@ -3,73 +3,23 @@
 import json
 import os
 import re
-import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 
-try:
-    import tomllib
-except ImportError:  # Python 3.10
-    import tomli as tomllib
-
+from . import mcp_registry
 from .adapters import ADAPTERS
 from .common import PortError, home
+from .config import VARIABLE, host, matches, parse, private_file
 
 KEYS = {name: adapter.api_key for name, adapter in ADAPTERS.items()}
 URLS = {name: adapter.base_url for name, adapter in ADAPTERS.items()}
 DIRECT = {"base_url", "api_key_env", "api_key_file"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,254}")
 NATIVE = {
     "claude": {"ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"},
     "codex": {"CODEX_API_KEY"},
     "agy": {"AGY_ADC_AUTH", "GOOGLE_API_KEY"},
 }
-
-
-def private_file(path):
-    """Check the opened descriptor itself. Avoid blocking on pipes or reading devices."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        raise PortError("Cannot open private endpoint file") from None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise PortError("Endpoint files must be private regular files owned by you (mode 0600)")
-        with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(65537)
-        if len(data) > 65536:
-            raise PortError("Endpoint file exceeds 64 KiB")
-        return data.decode("utf-8")
-    except (OSError, UnicodeError):
-        raise PortError("Cannot read private endpoint file as UTF-8") from None
-    finally:
-        os.close(fd)
-
-
-def host(url):
-    try:
-        if isinstance(url, str) and not re.search(r"[\s\\?#\x00-\x1f\x7f]", url):
-            parts = urlsplit(url)
-            if (
-                parts.scheme in ("https", "http")
-                and parts.hostname
-                and "@" not in parts.netloc
-                and "%" not in parts.netloc
-                and parts.port != 0
-            ):
-                return parts.hostname
-    except ValueError:
-        pass
-    raise PortError("Expected an HTTP(S) base URL without credentials, query or fragment")
-
-
-def matches(pattern, value):
-    return isinstance(value, str) and pattern.fullmatch(value)
 
 
 def validate_profile(provider, profile):
@@ -109,21 +59,9 @@ def validate_profile(provider, profile):
         raise PortError("Expected header_env to map extra HTTP headers to variable names")
 
 
-def configuration(root):
-    data = private_file(root / "config.toml")
-    if data is None:
-        return {}
-    try:
-        config = tomllib.loads(data)
-    except (ValueError, RecursionError):
-        # Parser diagnostics can quote arbitrary parts of the input.
-        raise PortError("Invalid TOML in AGP_HOME/config.toml") from None
+def provider_settings(config):
     providers = config.get("providers", {})
-    if (
-        config.keys() - {"providers"}
-        or not isinstance(providers, dict)
-        or providers.keys() - KEYS.keys()
-    ):
+    if not isinstance(providers, dict) or providers.keys() - KEYS.keys():
         raise PortError("Expected provider tables in AGP_HOME/config.toml")
     for provider, settings in providers.items():
         if not isinstance(settings, dict) or settings.keys() - {"default_endpoint", "endpoints"}:
@@ -197,6 +135,7 @@ class Endpoint:
     hostname: str | None
     auth_mode: str
     missing: bool = False
+    mcp_servers: dict = field(default_factory=dict)
 
     def redact(self, text):
         for secret in self.secrets:
@@ -300,16 +239,27 @@ class Endpoints:
         self.references = set(references)
 
     def read(self):
-        config = configuration(self.root)
+        data = parse(private_file(self.root / "config.toml") or "")
+        registry = mcp_registry.validate(data.get("mcp", {}))
+        sources = set(mcp_registry.references(registry))
+        self.references.update(sources)
+        # Also filter duplicate exports (e.g. a second variable holding the same URI).
+        if sources:
+            values = {os.getenv(k) for k in sources}
+            self.references.update(k for k, v in os.environ.items() if len(v) >= 8 and v in values)
+        config = provider_settings(data)
         for settings in config.values():
             for profile in settings.get("endpoints", {}).values():
                 if "api_key_env" in profile:
                     self.references.add(profile["api_key_env"])
                 self.references.update(profile.get("header_env", {}).values())
-        return config
+        return config, registry
 
     def validate(self, provider, options, parent):
-        select(self.read(), provider, options, parent)
+        config, registry = self.read()
+        select(config, provider, options, parent)
+        if "mcp" in options:
+            options["mcp"] = list(mcp_registry.select(registry, options["mcp"], parent))
         if "api_key_env" in options:
             self.references.add(options["api_key_env"])
 
@@ -324,8 +274,7 @@ class Endpoints:
         return env
 
     def for_session(self, session, config=None, *, lookup=None):
-        if config is None:
-            config = self.read()
+        config, registry = self.read() if config is None else config
         provider = session["provider"]
         profile = {k: session[k] for k in DIRECT if k in session}
         if "api_key_env" in profile:
@@ -354,4 +303,10 @@ class Endpoints:
                 ):
                     self.references.add(name)
                     endpoint.env.pop(name, None)
+        if session.get("mcp"):
+            selected = mcp_registry.select(registry, session["mcp"])
+            endpoint.mcp_servers, values = mcp_registry.resolve(selected)
+            endpoint.secrets = tuple(
+                sorted(set(endpoint.secrets).union(values), key=len, reverse=True)
+            )
         return endpoint

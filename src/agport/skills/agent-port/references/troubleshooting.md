@@ -19,6 +19,7 @@ For a quiet PTY turn, ask the operator to inspect `agp attach ID -i`. The provid
 | Tool denied | Read recent `denied` events. Use permitted tools or report the blocked action. Headless provider permissions may differ from the interactive client. |
 | Claude PTY pauses after `--add-dir` | A new directory can trigger a trust prompt. The operator can inspect it with `agp attach ID -i` and decide whether to grant access. |
 | Assigned skill missing | Check `skills` and `skill_mode` with `agp show ID --json`. Verify the source still exists and the YAML name is unchanged. For Claude's native plugin use `/agp:NAME`. If the CLI lacks native support, create a session with `--skill-mode mcp`. Check the last turn before resending any work. |
+| MCP server unavailable | Check `mcp` in `agp show ID --json`. Operators can check `agp mcp ls`, the executable on daemon PATH, startup credentials and provider permissions. Listing an alias does not test connectivity. Use `protocol` if the first Antigravity prompt needs MCP. |
 | Provider rejected resume | Check native history and provider configuration. Preserve existing work. If the history is unavailable, create a new conversation with a concise verified handoff. |
 | Maximum runtime exceeded | This turn ended as `interrupted`. Inspect partial changes and any running children. A longer wait timeout cannot extend the worker's limit. |
 | Context unknown | The provider may have no recent usage record or the transcript tail may omit it. Read again after the next normal reply. |

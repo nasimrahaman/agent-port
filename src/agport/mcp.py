@@ -17,6 +17,11 @@ TEXT = {"type": "string"}
 BOOL = {"type": "boolean"}
 NUMBER = {"type": "integer", "minimum": 0}
 SESSION = {"type": "string", "description": "Session ID or name"}
+MCP_SERVERS = {
+    "type": "array",
+    "items": TEXT,
+    "description": "Registered MCP server names to assign. See list_mcp. Omit for none.",
+}
 SKILLS = {
     "type": "array",
     "items": TEXT,
@@ -29,6 +34,7 @@ SKILL_MODE = {
 }
 BACKEND = {**TEXT, "enum": list(BACKENDS), "description": "See providers for supported modes"}
 TOOLS = {
+    "list_mcp": ("List registered MCP server names, transports and approvals.", [], {}),
     "providers": (
         "List providers and backends. Set check=true to check CLI versions and login or key presence without inference.",
         [],
@@ -63,6 +69,7 @@ TOOLS = {
                 "description": "Persistent instructions appended for this session",
             },
             "skills": SKILLS,
+            "mcp": MCP_SERVERS,
             "output_schema": {
                 "type": "object",
                 "description": "JSON Schema for each answer (object, exec or protocol)",
@@ -210,6 +217,7 @@ NATIVE_TOOLS = {
             "name": TEXT,
             "backend": BACKEND,
             "skills": SKILLS,
+            "mcp": MCP_SERVERS,
             "skill_mode": SKILL_MODE,
         },
     ),
@@ -226,7 +234,7 @@ NATIVE_TOOLS = {
 }
 
 
-def catalog(client, *, native=False, skill_names=(), skill_mode="mcp"):
+def catalog(client, *, native=False, skill_names=(), skill_mode="mcp", mcp_names=()):
     tools = {**TOOLS, **NATIVE_TOOLS} if native and not client.parent else TOOLS
     if client.parent and skill_names and skill_mode == "mcp":
         tools = {
@@ -241,8 +249,16 @@ def catalog(client, *, native=False, skill_names=(), skill_mode="mcp"):
     for name, (description, required, fields) in tools.items():
         if name == "report" and not client.parent:
             continue
+        if name == "list_mcp" and client.parent:
+            continue
         if name == "new" and client.parent:
-            fields = {k: v for k, v in fields.items() if k != "skills"}
+            fields = {k: v for k, v in fields.items() if k not in ("skills", "mcp")}
+            if mcp_names:
+                fields["mcp"] = {
+                    "type": "array",
+                    "items": {**TEXT, "enum": list(mcp_names)},
+                    "description": "Delegate selected MCP servers by name. Omit for none.",
+                }
             if skill_names:
                 fields["skills"] = {
                     "type": "array",
@@ -336,6 +352,10 @@ def invoke(client, name, args, *, native=False, **skills):
         return guide(mcp=True, **args)
     if name == "providers":
         return client.providers(**args)
+    if name == "list_mcp":
+        from .mcp_registry import listing
+
+        return listing()
     if name == "new":
         return client.create(**args)
     if name == "adopt":
@@ -345,6 +365,7 @@ def invoke(client, name, args, *, native=False, **skills):
             backend=args.get("backend"),
             skills=args.get("skills"),
             skill_mode=args.get("skill_mode"),
+            mcp=args.get("mcp"),
         )
     if name == "context":
         if ":" in args["session"] and (not native or client.parent):
@@ -417,7 +438,7 @@ def handle(client, request, *, native=False, **skills):
     return {**reply, "result": result}
 
 
-def serve(client, *, native=False, skill_names=(), skill_mode="mcp"):
+def serve(client, *, native=False, skill_names=(), skill_mode="mcp", mcp_names=()):
     for line in sys.stdin.buffer:
         try:
             msg = json.loads(line)
@@ -431,7 +452,12 @@ def serve(client, *, native=False, skill_names=(), skill_mode="mcp"):
                 continue
             else:
                 reply = handle(
-                    client, msg, native=native, skill_names=skill_names, skill_mode=skill_mode
+                    client,
+                    msg,
+                    native=native,
+                    skill_names=skill_names,
+                    skill_mode=skill_mode,
+                    mcp_names=mcp_names,
                 )
         except ValueError:
             reply = {
@@ -447,8 +473,9 @@ if __name__ == "__main__":
     parser.add_argument("--home", required=True)
     parser.add_argument("--parent", required=True)
     parser.add_argument("--skill", action="append", default=[])
+    parser.add_argument("--mcp", action="append", default=[])
     parser.add_argument("--skill-mode", choices=SKILL_MODES, default="mcp")
     args = parser.parse_args()
     os.environ["AGP_HOME"] = args.home
     os.environ["AGP_PARENT"] = args.parent
-    serve(Client(), skill_names=args.skill, skill_mode=args.skill_mode)
+    serve(Client(), skill_names=args.skill, skill_mode=args.skill_mode, mcp_names=args.mcp)

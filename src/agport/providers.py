@@ -3,12 +3,13 @@
 import asyncio
 import json
 import os
+import shlex
 import signal
 import sys
 import tempfile
 from collections import deque
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, context, session_skills
@@ -24,6 +25,29 @@ class Launch:
     env: dict[str, str]
     workspace: tempfile.TemporaryDirectory | None = None
     codex_server: list[str] | None = None
+    servers: dict = field(default_factory=dict)
+    approved: list[str] = field(default_factory=lambda: ["agp"])
+
+
+def write_config(path, data):
+    with path.open("x", encoding="utf-8") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(data, stream)
+
+
+def configure_mcp(provider, spec, definitions):
+    for name, definition in definitions.items():
+        server = definition.copy()
+        if server.pop("approve_tools", False):
+            spec.approved.append(name)
+        if "url" in server:
+            if provider == "claude":
+                server["type"] = "http"
+            elif provider == "agy":
+                server["serverUrl"] = server.pop("url")
+            if token := server.pop("token", None):
+                server["headers"] = {"Authorization": f"Bearer {token}"}
+        spec.servers[name] = server
 
 
 def launch(session, *, schema_path=None, endpoint=None, prompt=None):
@@ -37,6 +61,8 @@ def launch(session, *, schema_path=None, endpoint=None, prompt=None):
         args.extend(("--skill-mode", "native"))
     for skill in session.get("skills", []):
         args.extend(("--skill", skill["name"]))
+    for name in session.get("mcp", []):
+        args.extend(("--mcp", name))
     server = {"command": sys.executable, "args": [*args, "--parent", sid]}
     if session.get("max_children") == 0:
         hint = "AGP delegation is disabled for this session."
@@ -51,6 +77,7 @@ def launch(session, *, schema_path=None, endpoint=None, prompt=None):
         if not Path(folder).is_dir() or str(Path(folder).resolve()) != folder:
             raise PortError(f"Extra directory changed or unavailable: {folder}")
     spec = Launch(endpoint.args.copy(), session["cwd"], env)
+    configure_mcp(session["provider"], spec, endpoint.mcp_servers)
     adapter = ADAPTERS[session["provider"]]
     try:
         spec.argv = adapter.command(
@@ -74,14 +101,20 @@ def claude_command(session, spec, server, hint, effort):
         argv.extend(["--input-format", "stream-json"])
     if backend != "pty":
         argv.extend(["--verbose", "--output-format", "stream-json"])
+    config = {"mcpServers": {"agp": server, **spec.servers}}
+    if session_skills.native(session) or spec.servers:
+        spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="claude-")
+    if spec.servers:
+        path = Path(spec.workspace.name) / "mcp.json"
+        write_config(path, config)
     argv.extend(
         [
             "--mcp-config",
-            json.dumps({"mcpServers": {"agp": server}}),
+            str(path) if spec.servers else json.dumps(config),
             "--append-system-prompt",
             hint + ("\n\n" + instructions if instructions else ""),
             "--allowedTools",
-            "mcp__agp__*",
+            *(f"mcp__{name}__*" for name in spec.approved),
         ]
     )
     if session["native_id"]:
@@ -93,7 +126,6 @@ def claude_command(session, spec, server, hint, effort):
     if directories:
         argv.extend(["--add-dir", *directories])
     if session_skills.native(session):
-        spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="claude-")
         plugin = Path(spec.workspace.name)
         manifest = plugin / ".claude-plugin" / "plugin.json"
         manifest.parent.mkdir()
@@ -112,16 +144,29 @@ def codex_command(session, spec, server, effort, schema_path):
             session_skills.check_name(skill, skill["path"])
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
-    # Only the injected, descendant-scoped server may run without prompting.
-    # With approvalPolicy=never Codex rejects MCP calls that need a prompt.
-    server["default_tools_approval_mode"] = "approve"
-    # CLI overrides take TOML values. Strings and arrays of strings are JSON-compatible.
-    config = (
-        "mcp_servers.agp={"
-        + ",".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in server.items())
-        + "}"
-    )
-    overrides = ["-c", config, *spec.argv]
+    remote = session_skills.native(session) and backend != "protocol"
+    if remote or any(s.get("env") or s.get("headers") for s in spec.servers.values()):
+        spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
+    overrides = []
+    for name, entry in {"agp": server, **spec.servers}.items():
+        if "headers" in entry:
+            # Codex can persist inherited environment variables in shell snapshots.
+            path = Path(spec.workspace.name) / f"{name}.json"
+            write_config(path, entry.pop("headers"))
+            entry["http_headers_helper"] = shlex.join(["/bin/cat", str(path)])
+        elif entry.get("env"):
+            # Codex -c is visible in ps. A small exec shim supports per-server
+            # variable renaming without exporting secrets to the CLI or siblings.
+            path = Path(spec.workspace.name) / f"{name}.json"
+            write_config(path, entry)
+            script = Path(__file__).with_name("_mcp_exec.py")
+            entry = {"command": sys.executable, "args": ["-I", "-S", str(script), str(path)]}
+        if name in spec.approved:
+            entry["default_tools_approval_mode"] = "approve"
+        # CLI overrides take TOML values. Strings and arrays of strings are JSON-compatible.
+        fields = ",".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in entry.items())
+        overrides.extend(["-c", f"mcp_servers.{name}={{" + fields + "}"])
+    overrides.extend(spec.argv)
     if backend == "protocol":
         return ["codex", "app-server", *overrides]
     if instructions:
@@ -130,10 +175,9 @@ def codex_command(session, spec, server, effort, schema_path):
         )
     if effort:
         overrides.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
-    if session_skills.native(session):
+    if remote:
         # Discovery roots are scoped to one app-server process. The CLI and
         # TUI connect only to this worker's server, never the default socket.
-        spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
         address = "unix://" + str(Path(spec.workspace.name) / "rpc.sock")
         if backend == "exec":
             overrides.extend(
