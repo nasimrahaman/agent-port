@@ -30,7 +30,22 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-**Upgrading to 0.3.4** — Run `python -m pip install --upgrade agport`, then use
+### Upgrading to 0.4.0
+
+This release adds [Antigravity](#antigravity-cli), [API gateways](#api-gateways-and-keys),
+per-session [skills](#assign-skills-to-one-session) and [MCP servers](#assign-mcp-servers).
+Check these changes before upgrading a supervisor.
+
+- New and adopted coding sessions request [automatic permission review](#automatic-permission-review).
+  Use `--permission-mode default` to keep the provider's policy.
+- On a busy managed coding session, [`agp send`](#steer-a-running-session-or-queue-a-follow-up)
+  steers when supported and otherwise queues a follow-up. Use `--new-turn` to require an idle session.
+- The daemon saves bounded tool inputs and outputs in the local plaintext journal.
+  Set `AGP_TURN_EVENT_BYTES=0` before the daemon upgrade to omit tool payloads.
+  Use [`agp logs ID --detail full --json`](#inspect-tool-calls-and-usage) for structured events
+  and `agp wait ID --json` for turn usage.
+
+Run `python -m pip install --upgrade agport`, then use
 `agp overview --json` or another daemon-backed operator command.
 AGP reuses an equal or newer daemon and replaces an older one when idle.
 If managed turns are running, the old daemon keeps serving commands. A
@@ -38,8 +53,6 @@ background helper waits for all turns to finish and upgrades it automatically,
 even if the initiating CLI has exited. Features added since the old daemon
 started may be unavailable until the upgrade finishes. Once upgraded, run
 `agp providers --check --json` to see readiness and supported session settings.
-Use `agp context ID` to check token usage and `agp compact ID --wait` to
-summarize an idle managed Claude or Codex conversation on `exec` or `protocol`.
 
 `agp status --json` reports `client_version`, `daemon_version` and
 `upgrade_pending` without starting or replacing the daemon. Versions through
