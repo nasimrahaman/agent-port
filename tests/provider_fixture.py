@@ -195,6 +195,37 @@ def codex_exec():
     emit(type="turn.completed")
 
 
+def skill_roots(request):
+    assert request["method"] == "skills/extraRoots/set"
+    roots = request["params"]["extraRoots"]
+    assert all((Path(root) / "SKILL.md").is_file() for root in roots)
+    trace(roots=roots)
+    if os.getenv("AGP_FIXTURE_NO_SKILLS"):
+        return {"id": request["id"], "error": {"code": -32601, "message": "unknown method"}}
+    return {"id": request["id"], "result": {}}
+
+
+def codex_socket():
+    from websockets.sync.server import unix_serve
+
+    sock = Path(args[args.index("--listen") + 1].removeprefix("unix://"))
+    assert sock.parent.stat().st_mode & 0o077 == 0
+    trace(socket=str(sock), server_pid=os.getpid())
+
+    def handle(conn):
+        init = json.loads(conn.recv())
+        assert init["method"] == "initialize"
+        conn.send(json.dumps({"id": init["id"], "result": {}}))
+        assert json.loads(conn.recv())["method"] == "initialized"
+        reply = skill_roots(json.loads(conn.recv()))
+        if "result" in reply:
+            (sock.parent / "fixture.json").write_text(json.dumps(args))
+        conn.send(json.dumps(reply))
+
+    with unix_serve(handle, str(sock)) as server:
+        server.serve_forever()
+
+
 def codex():
     assert "app-server" in args
     init = read()
@@ -202,6 +233,12 @@ def codex():
     emit(id=init["id"], result={})
     assert read()["method"] == "initialized"
     start = read()
+    if start["method"] == "skills/extraRoots/set":
+        reply = skill_roots(start)
+        emit(**reply)
+        if "error" in reply:
+            return
+        start = read()
     if start["method"] == "config/read":
         config = {"developer_instructions": "Existing instructions"}
         if existing := os.environ.get("AGP_FIXTURE_WRITABLE_ROOT"):
@@ -305,8 +342,8 @@ def terminal():
     assert sys.stdout.isatty() and os.tcgetpgrp(0) == os.getpgrp()
     assert "-p" not in args and "exec" not in args and "app-server" not in args
     if provider == "codex":
-        assert "--no-daemon" in args
-        command = json.loads(next(arg[7:] for arg in args if arg.startswith("notify=")))
+        assert "--no-daemon" in args or "--remote" in args
+        command = json.loads(next(arg[7:] for arg in server_args if arg.startswith("notify=")))
     else:
         hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
     prompt = args[args.index("--") + 1]
@@ -380,8 +417,20 @@ if __name__ == "__main__":
     if provider == "claude":
         server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["agp"]
         assert server["args"][-1] == os.environ["AGP_PARENT"]
+        if "--plugin-dir" in args:
+            root = Path(args[args.index("--plugin-dir") + 1])
+            assert json.loads((root / ".claude-plugin/plugin.json").read_text())["name"] == "agp"
+            trace(assigned=sorted(p.parent.name for p in root.glob("skills/*/SKILL.md")))
     elif "app-server" not in args or "mcp_servers.agp" in str(args):
-        assert "mcp_servers.agp" in str(args) and "agport.mcp" in str(args)
+        server_args = args
+        if "--remote" in args:
+            sock = Path(args[args.index("--remote") + 1].removeprefix("unix://"))
+            assert sock.is_socket()
+            server_args = json.loads((sock.parent / "fixture.json").read_text())
+            if "exec" in args:
+                assert 'approval_policy="never"' in server_args
+                assert 'sandbox_mode="workspace-write"' in server_args
+        assert "mcp_servers.agp" in str(server_args) and "agport.mcp" in str(server_args)
     if resume in args:
         assert args[args.index(resume) + 1] == native
     if sys.stdin.isatty():
@@ -390,5 +439,7 @@ if __name__ == "__main__":
         claude()
     elif "exec" in args:
         codex_exec()
+    elif "--listen" in args:
+        codex_socket()
     else:
         codex()

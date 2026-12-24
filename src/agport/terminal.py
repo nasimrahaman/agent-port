@@ -70,13 +70,18 @@ class Terminal:
         self.writer = None
         self.last_seen = 0.0
 
+    def codex_notify(self):
+        command = [sys.executable, "-m", "agport.terminal", "report", str(self.result)]
+        return ["-c", "notify=" + json.dumps(command)]
+
     async def start(self, spec, session, prompt):
         if not shutil.which(spec.argv[0], path=spec.env.get("PATH")):
             raise PortError(f"Missing executable: {spec.argv[0]}")
         helper = [sys.executable, "-m", "agport.terminal"]
         callback = [*helper, "report", str(self.result)]
         if session["provider"] == "codex":
-            spec.argv[1:1] = ["-c", "notify=" + json.dumps(callback)]
+            if not spec.codex_server:
+                spec.argv[1:1] = self.codex_notify()
         elif session["provider"] == "claude":
             hook = {"type": "command", "command": shlex.join(callback)}
             hooks = {event: [{"hooks": [hook]}] for event in ("Stop", "StopFailure")}

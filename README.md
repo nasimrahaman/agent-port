@@ -126,7 +126,8 @@ agp close reviewer
 
 The default `protocol` backend sends prompts over stdin. `exec` passes the
 prompt to `-p`, so it appears in process listings and must be under 128 KiB.
-AGP disables slash command expansion on these two headless backends. On restart or effort
+AGP disables slash command expansion on these two headless backends unless
+you assign native session skills. On restart or effort
 changes, AGP resumes the recorded `conversation_id` with `--conversation`.
 An interrupt stops the worker. Use `send` to continue the same conversation.
 
@@ -141,7 +142,7 @@ agp send pair-agy "Which test should I run first?" --wait
 ```
 
 In `agy` 1.6.4, the initial interactive prompt can run before MCP tools
-finish loading. Use a follow-up turn for delegation or `read_skill`, or choose `protocol`
+finish loading. Use a follow-up turn for delegation or the compatibility reader, or choose `protocol`
 when the first prompt needs MCP. Set PTY effort at creation.
 
 On `exec` and `protocol`, the `usage` object on `wait --json` reports per-turn token counts. AGP subtracts
@@ -194,6 +195,7 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | `--effort LEVEL` | Choose default reasoning effort. Override one managed `exec` or `protocol` turn with `send --effort`. The available levels depend on the model. |
 | `--instructions TEXT` | Append standing guidance to Codex developer instructions, Claude's system prompt or Antigravity workspace rules. The user's prompt stays separate. |
 | `--skill DIR` | Assign a [session skill](#assign-skills-to-one-session) by directory or `SKILL.md` path. Repeat for more skills. |
+| `--skill-mode native` | Use provider discovery (default). Choose `mcp` for AGP's text reader. |
 | `--output-schema FILE` | Require each `exec` or `protocol` answer to match a JSON object schema. AGP reads the file once and stores its contents. |
 | `--max-runtime SECONDS` | Interrupt each turn at its wall-clock limit, including provider startup. A waiter's `--timeout` only stops waiting. |
 | `--max-children N` | Cap open direct AGP children. Use 0 to disable AGP delegation. Close finished children to free slots. |
@@ -245,18 +247,39 @@ even with `-C` or `--worktree`. Each `SKILL.md` needs a distinct `name` and a
 `description` in YAML front matter. To try the bundled guide, use
 `agp new claude --skill "$(agp prime --path)"`.
 
-AGP saves the name, description and absolute directory with the session and
-restores that catalog on resume. The agent sees this metadata up front.
-It can call `read_skill(name="review")` for the instructions or
-`read_skill(name="review", path="references/checklist.md")` for a supporting file.
-This works with `--max-children 0`. AGP leaves the provider's installed skills
-available and does not register slash commands.
+New assignments use **native discovery**. AGP records the names, descriptions,
+absolute paths and `skill_mode` in `agp show ID --json`. It provisions the
+selected skills each time a worker starts, including resumes. The provider
+decides when to load instructions. Its existing skills remain available.
+This works with `--max-children 0`.
 
-**Use a trusted, dedicated directory with no secrets.** The tool reads current
-UTF-8 text files anywhere in that directory, up to 256 KiB per file. Keep the
-directory available for the life of the session. The reader rejects symlinks
-inside it and never executes scripts. Assigning a skill does not add a writable
-workspace. The provider's own tools and permissions still apply.
+| Provider | How AGP supplies skills | Explicit request for a skill named `review` |
+| --- | --- | --- |
+| Codex | [Process-local skill roots](https://learn.chatgpt.com/docs/app-server) on the worker's own app server | `agp new codex --skill ./skills/review -p '$review Check the diff'` |
+| Claude Code | [Session plugin](https://code.claude.com/docs/en/cli-reference) loaded with `--plugin-dir` | `agp new claude --skill ./skills/review -p '/agp:review Check the diff'` |
+| Antigravity | [Workspace skills](https://antigravity.google/docs/skills/) under `.agents/skills` in AGP's private workspace | `agp new agy --skill ./skills/review -p '/review Check the diff'` |
+
+**Assign trusted, dedicated directories without secrets.** Native skills can
+include scripts, hooks and provider-specific permissions. In Antigravity,
+leading slash commands can expand on headless turns with native skills.
+Provider policy, naming conflicts and skill metadata can affect availability.
+Keep the source directories in place. Codex reads them directly. Claude and
+Antigravity get fresh private copies on worker launch, removed on worker exit.
+Copies preserve executable scripts, omit dotfiles and `__pycache__` and reject
+links and special files. Staging is bounded to 64 MiB and 4,096 entries per worker.
+
+Codex `protocol` registers roots before starting or resuming a thread.
+With native skills, `exec` and `pty` use a private Unix socket for the CLI's
+connection to the worker's server. Codex `exec` uses a one-turn stdio app
+server for output schemas and for saving or restoring implicit effort after
+an override. The worker still exits after each turn.
+
+For older CLIs or a text-only reader, choose `--skill-mode mcp` on `new` or
+`adopt` (`skill_mode="mcp"` in Python and operator MCP). AGP supplies the
+catalog and `read_skill(name="review", path="references/checklist.md")`.
+Omit `path` for `SKILL.md`. The tool reads current UTF-8 files up to 256 KiB
+inside the skill directory, rejects symlinks and never executes scripts.
+Earlier sessions keep this mode. AGP never retries a prompt in a different mode.
 
 ```python
 from agport import Session
@@ -265,7 +288,8 @@ lead = Session.create("codex", skills=["./skills/review", "./skills/testing"])
 child = lead.spawn("agy", skills=["testing"], prompt="Check test coverage.")
 ```
 
-Children start with no AGP skills. Pass selected names from the parent's
+Children start with no AGP skills. When you pass skills they use the parent's
+mode. Use the original YAML names (`review` even for `/agp:review`) from the parent's
 catalog using `spawn`, injected MCP `new(provider="agy", skills=["testing"])`
 or `agp new agy --skill testing` inside the parent. Operator MCP `new` and
 `adopt` take paths just like the CLI. For a permanent link to AGP's own
@@ -889,8 +913,8 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | --- | --- |
 | `prime` | Read the agent guide as Markdown. Pass a `topic` for one reference. |
 | `providers` | Inspect backends, defaults and CLI installation. Set `check=true` to check versions and login or key presence. |
-| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `skills`, `output_schema` (object), `max_runtime`, `max_children`, `add_dirs`, `endpoint` and `allow_endpoints`. Standalone clients can pass an absolute `cwd`, `base_url`, `api_key_env` or `api_key_file`. |
-| `read_skill` | Read an assigned `SKILL.md` by `name` or a supporting file by relative `path`. Available in injected MCP only when skills are assigned. |
+| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `skills`, `output_schema` (object), `max_runtime`, `max_children`, `add_dirs`, `endpoint` and `allow_endpoints`. Standalone clients can pass `skill_mode`, an absolute `cwd`, `base_url`, `api_key_env` or `api_key_file`. |
+| `read_skill` | Read an assigned `SKILL.md` by `name` or a supporting file by relative `path`. Available only for workers with `skill_mode="mcp"`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
 | `overview` | Get a bounded page of session summaries. Set `attention` to focus on potential problems. |
 | `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |

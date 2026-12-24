@@ -48,6 +48,7 @@ def session_options(provider, backend):
                 "effort",
                 "instructions",
                 "skills",
+                "skill_mode",
                 "add_dirs",
                 "endpoint",
                 "base_url",
