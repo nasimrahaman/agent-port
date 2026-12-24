@@ -95,6 +95,21 @@ class NativeCase(unittest.TestCase):
 
 
 class NativeSessions(NativeCase):
+    def test_adopt_with_session_skills(self):
+        skill = self.root / "review"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("---\nname: review\ndescription: Review changes.\n---\n")
+        ref = f"claude:{CLAUDE}"
+        row = json.loads(cli("adopt", ref, "--skill", str(skill), "--json"))
+        self.assertEqual(row["skills"][0]["name"], "review")
+        self.assertEqual(Session.adopt(ref, skills=[skill]).id, row["id"])
+        with self.assertRaisesRegex(PortError, "different skills"):
+            self.client.adopt(ref, skills=[])
+        other = invoke(
+            self.client, "adopt", {"session": f"codex:{CODEX}", "skills": [str(skill)]}, native=True
+        )
+        self.assertEqual(other["skills"], row["skills"])
+
     def test_overview_activity_evidence_and_native_scope(self):
         self.live_claude()
         append(

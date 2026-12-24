@@ -44,7 +44,7 @@ The stable `id` survives closing. A name can be reused. `turn` starts at 0 befor
 }
 ```
 
-`show` includes configured `effort`, `instructions`, `output_schema`, `max_runtime`, `max_children` and `add_dirs` at the top level. These settings are omitted from `ls`. A turn's `effort` is the requested override or session default, null for provider choice. For completed schema turns, `output` contains the validated object and `answer` its JSON text. Python `Session.wait` returns the text and `Client.wait` returns the record.
+`show` includes configured `effort`, `instructions`, `skills`, `output_schema`, `max_runtime`, `max_children` and `add_dirs` at the top level. Each `skills` entry has a `name`, `description` and absolute directory `path`. These settings are omitted from `ls`. A turn's `effort` is the requested override or session default, null for provider choice. For completed schema turns, `output` contains the validated object and `answer` its JSON text. Python `Session.wait` returns the text and `Client.wait` returns the record.
 
 Antigravity turns expose per-turn `usage` when available. `usage` events also carry provider `cumulative` totals. `tool_output` records completion metadata and omits tool payloads.
 
@@ -93,4 +93,4 @@ Backend capabilities include `context`, `compact` and `compact_instructions`. A 
 
 CLI waits exit 0 on completion, 1 on failure or interruption and 124 when the wait deadline expires. Runtime errors with `--json` generally produce `{"error":"..."}`. A failed turn returns the full turn object. Invalid CLI syntax exits 2 with usage on stderr.
 
-For MCP, check `isError` first. Tool errors return explanatory text. Successful `prime` calls return Markdown. Other successful tools encode JSON in `content[0].text`. MCP `wait` omits the prompt and accepts an integer timeout of 0–15 seconds. Always check the turn's own status even when the tool call succeeded.
+For MCP, check `isError` first. Tool errors return explanatory text. Successful `prime` calls return Markdown and `read_skill` returns file text. Other successful tools encode JSON in `content[0].text`. MCP `wait` omits the prompt and accepts an integer timeout of 0–15 seconds. Always check the turn's own status even when the tool call succeeded.

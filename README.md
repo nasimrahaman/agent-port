@@ -141,7 +141,7 @@ agp send pair-agy "Which test should I run first?" --wait
 ```
 
 In `agy` 1.6.4, the initial interactive prompt can run before MCP tools
-finish loading. Use a follow-up turn for delegation, or choose `protocol`
+finish loading. Use a follow-up turn for delegation or `read_skill`, or choose `protocol`
 when the first prompt needs MCP. Set PTY effort at creation.
 
 On `exec` and `protocol`, the `usage` object on `wait --json` reports per-turn token counts. AGP subtracts
@@ -193,6 +193,7 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | --- | --- |
 | `--effort LEVEL` | Choose default reasoning effort. Override one managed `exec` or `protocol` turn with `send --effort`. The available levels depend on the model. |
 | `--instructions TEXT` | Append standing guidance to Codex developer instructions, Claude's system prompt or Antigravity workspace rules. The user's prompt stays separate. |
+| `--skill DIR` | Assign a [session skill](#assign-skills-to-one-session) by directory or `SKILL.md` path. Repeat for more skills. |
 | `--output-schema FILE` | Require each `exec` or `protocol` answer to match a JSON object schema. AGP reads the file once and stores its contents. |
 | `--max-runtime SECONDS` | Interrupt each turn at its wall-clock limit, including provider startup. A waiter's `--timeout` only stops waiting. |
 | `--max-children N` | Cap open direct AGP children. Use 0 to disable AGP delegation. Close finished children to free slots. |
@@ -225,6 +226,50 @@ effort changes. Codex protocol can also resume to restore automatic
 effort after a one-turn override. With custom instructions, Codex `exec` and `pty` use a
 short-lived local app server to read existing developer instructions
 before launching the provider.
+
+### Assign skills to one session
+
+Give a worker a set of [Agent Skills](https://agentskills.io/specification)
+without installing anything in the project or your home directory.
+
+```sh
+id=$(agp new codex --skill ./skills/review --skill ./skills/testing/SKILL.md \
+  -p 'Use the review skill to check the latest commit. Suggest a regression test.')
+agp show "$id" --json
+agp wait "$id"
+```
+
+Use `--skill` with `new` or `adopt` on Codex, Claude Code and Antigravity
+across `exec`, `protocol` and `pty`. Paths resolve from the invoking directory
+even with `-C` or `--worktree`. Each `SKILL.md` needs a distinct `name` and a
+`description` in YAML front matter. To try the bundled guide, use
+`agp new claude --skill "$(agp prime --path)"`.
+
+AGP saves the name, description and absolute directory with the session and
+restores that catalog on resume. The agent sees this metadata up front.
+It can call `read_skill(name="review")` for the instructions or
+`read_skill(name="review", path="references/checklist.md")` for a supporting file.
+This works with `--max-children 0`. AGP leaves the provider's installed skills
+available and does not register slash commands.
+
+**Use a trusted, dedicated directory with no secrets.** The tool reads current
+UTF-8 text files anywhere in that directory, up to 256 KiB per file. Keep the
+directory available for the life of the session. The reader rejects symlinks
+inside it and never executes scripts. Assigning a skill does not add a writable
+workspace. The provider's own tools and permissions still apply.
+
+```python
+from agport import Session
+
+lead = Session.create("codex", skills=["./skills/review", "./skills/testing"])
+child = lead.spawn("agy", skills=["testing"], prompt="Check test coverage.")
+```
+
+Children start with no AGP skills. Pass selected names from the parent's
+catalog using `spawn`, injected MCP `new(provider="agy", skills=["testing"])`
+or `agp new agy --skill testing` inside the parent. Operator MCP `new` and
+`adopt` take paths just like the CLI. For a permanent link to AGP's own
+operating guide, see [`agp skill install`](#give-an-agent-the-operating-guide).
 
 ### API gateways and keys
 
@@ -730,7 +775,8 @@ inspect the draft before sending anything else.
 
 Explicit adoption is optional. To configure a saved session, find it in
 `agp discover --all --json` with `adoptable: true`. The `adopt` command
-registers it without starting inference or copying the transcript.
+registers it without starting inference or copying the transcript. Add
+`--skill DIR` for each skill to assign on first adoption.
 
 ```sh
 id=$(agp adopt "$ref" -n inherited --backend protocol)
@@ -843,7 +889,8 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | --- | --- |
 | `prime` | Read the agent guide as Markdown. Pass a `topic` for one reference. |
 | `providers` | Inspect backends, defaults and CLI installation. Set `check=true` to check versions and login or key presence. |
-| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `output_schema` (object), `max_runtime`, `max_children`, `add_dirs`, `endpoint` and `allow_endpoints`. Standalone clients can pass an absolute `cwd`, `base_url`, `api_key_env` or `api_key_file`. |
+| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `skills`, `output_schema` (object), `max_runtime`, `max_children`, `add_dirs`, `endpoint` and `allow_endpoints`. Standalone clients can pass an absolute `cwd`, `base_url`, `api_key_env` or `api_key_file`. |
+| `read_skill` | Read an assigned `SKILL.md` by `name` or a supporting file by relative `path`. Available in injected MCP only when skills are assigned. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
 | `overview` | Get a bounded page of session summaries. Set `attention` to focus on potential problems. |
 | `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |
