@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from .adapters import ADAPTERS
@@ -18,6 +19,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     native_id TEXT, created REAL NOT NULL, closed REAL, backend TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS live_names ON sessions(name) WHERE closed IS NULL;
+CREATE INDEX IF NOT EXISTS descendants ON sessions(parent);
+CREATE TABLE IF NOT EXISTS budget_usage (
+    session TEXT REFERENCES sessions(id), turn INTEGER, tokens TEXT, cost_usd TEXT,
+    PRIMARY KEY (session, turn)
+);
 CREATE TABLE IF NOT EXISTS session_options (
     session TEXT PRIMARY KEY REFERENCES sessions(id), settings TEXT NOT NULL
 );
@@ -214,15 +220,59 @@ class Store:
 
     def usage_totals(self, sid, *, turn=None):
         # Antigravity can recover from older baselines using its turn count.
-        # Other providers need the immediately preceding turn's report.
-        condition = "" if turn is None else " AND turn=?"
+        # Other providers need the preceding dispatched turn's report. A
+        # cancelled queue reservation has a turn number but no prompt event.
+        condition = ""
+        if turn is not None:
+            condition = (
+                " AND turn=(SELECT turn FROM events WHERE session=? AND kind='prompt' "
+                "AND turn<=? ORDER BY seq DESC LIMIT 1)"
+            )
         row = self.db.execute(
             "SELECT text FROM events WHERE session=? AND kind='usage' AND text!=''"
             + condition
             + " ORDER BY seq DESC LIMIT 1",
-            (sid,) if turn is None else (sid, turn),
+            (sid,) if turn is None else (sid, sid, turn),
         ).fetchone()
         return json.loads(row[0]).get("cumulative", {}) if row else {}
+
+    def charge(self, sid, number, tokens, cost):
+        # A report replaces the previous snapshot, including after a partial
+        # model event. Keep exact decimal amounts out of SQLite REAL columns.
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO budget_usage VALUES (?, ?, ?, ?)",
+                (
+                    sid,
+                    number,
+                    str(tokens) if tokens is not None else None,
+                    str(cost) if cost is not None else None,
+                ),
+            )
+
+    def budget_totals(self, sid):
+        """Include closed children. A missing final observation is never free."""
+        rows = self.db.execute(
+            """WITH RECURSIVE family(id) AS (
+                SELECT ? UNION ALL SELECT s.id FROM sessions s JOIN family f ON s.parent=f.id
+            )
+            SELECT b.tokens,b.cost_usd,t.status FROM family f
+            JOIN budget_usage b ON b.session=f.id
+            JOIN turns t ON t.session=b.session AND t.turn=b.turn""",
+            (sid,),
+        )
+        tokens, cost = 0, Decimal(0)
+        unknown = set()
+        for token_count, usd, status in rows:
+            if token_count is not None:
+                tokens += int(token_count)
+            elif status != "running":
+                unknown.add("tokens")
+            if usd is not None:
+                cost += Decimal(usd)
+            elif status != "running":
+                unknown.add("cost_usd")
+        return {"tokens": tokens, "cost_usd": cost}, unknown
 
     def effort_default(self, sid):
         row = self.db.execute(

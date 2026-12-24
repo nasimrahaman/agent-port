@@ -393,6 +393,61 @@ effort after a one-turn override. With custom instructions, Codex `exec` and `pt
 short-lived local app server to read existing developer instructions
 before launching the provider.
 
+### Limit token use and cost
+
+Set budgets on `agp new`. Each turn gets its own limit. A session limit is a
+shared pool for that session and all its descendants, including closed children.
+For example, give a Claude worker up to $1 per turn and $3 across its tree, or
+set token limits for a Codex worker.
+
+```sh
+agp new claude -n review --max-cost-usd 1 --max-session-cost-usd 3 \
+  -p "Review the latest changes and report regressions."
+agp new codex -n repair --max-tokens 80000 --max-session-tokens 200000 \
+  -p "Find the cause of the failing test."
+agp show review --json
+agp wait review --turn 1 --json
+```
+
+| Per turn | Shared across the session tree | Supported providers |
+| --- | --- | --- |
+| `--max-tokens N` | `--max-session-tokens N` | Codex, Claude Code and Antigravity on `exec` or `protocol` |
+| `--max-cost-usd USD` | `--max-session-cost-usd USD` | Claude Code on `exec` or `protocol` |
+
+`--max-budget-usd` and `--max-session-budget-usd` are aliases for the USD flags.
+Use `max_tokens`, `max_session_tokens`, `max_cost_usd` and `max_session_cost_usd`
+with Python `Session.create`, `spawn` or MCP `new`. Omit a limit to leave it unset.
+Children inherit limits and can tighten them. AGP rejects a backend that cannot
+honor a requested or inherited limit, including PTY and echo. Use tokens for
+trees that mix providers. Steering keeps the current turn's budget. A queued
+turn gets a fresh turn limit and must still fit the shared pool at dispatch.
+
+**Usage can exceed the limit.** AGP checks reported usage as it arrives.
+A model request can finish before the first usage update. Concurrent workers
+can all have requests in flight. Work already performed stays on disk.
+Check `budget_enforcement` under each backend in `agp providers --json`.
+
+| Backend | When AGP can stop work |
+| --- | --- |
+| Codex protocol | On token usage updates (`model`). |
+| Codex exec | At turn completion (`turn_end`). A breach fails the turn and stops queued work. |
+| Claude exec and protocol | On preliminary assistant counts and final results (`model_estimate`). For USD, AGP also passes the smaller of the remaining shared allowance and the turn limit to Claude's `--max-budget-usd` (`native`). A USD cap starts a fresh CLI process for each turn and resumes the conversation. |
+| Antigravity exec and protocol | On completed model steps and final results (`model`). |
+
+AGP counts provider total tokens when available. Otherwise it adds input and
+output, including Claude's separately reported cache reads and writes. These
+are usage counters across requests. `agp context` measures window occupancy.
+USD uses Claude's reported model cost, which may differ from subscription charges.
+
+Read `budget.tokens` or `budget.cost_usd` on `agp show ID --json` for cumulative
+`used`, `limit` and effective `remaining`. Shared totals persist across daemon
+restarts independently of event detail settings. `agp wait ID --json` returns
+the turn's `usage`. Exceeding a limit fails the turn with `budget_exceeded`.
+Exceeding a shared limit also stops running turns in the affected subtree.
+An exhausted pool rejects further work. Missing counters can produce
+`budget_unavailable` and a null remaining balance. Check for partial work
+before deciding whether to start a new session.
+
 ### Assign skills to one session
 
 Give a worker a set of [Agent Skills](https://agentskills.io/specification)
@@ -1353,8 +1408,9 @@ Payloads live in caller-owned temporary directories under the port.
 | `AGP_TURN_EVENT_BYTES` | 1048576 | Total detail payload bytes per turn, from 512 to 67108864. Use 0 to keep summaries and turn totals only. |
 | `AGP_RAW_EVENTS` | unset | Set to `1` to include redacted source tool records in detail where available, within the same limits. |
 
-Limits reject excess requests immediately. They do not cap total calls or
-spend. Descendant scoping, Git worktrees and these limits are coordination
+Concurrency and delegation limits reject excess requests immediately.
+[Session budgets](#limit-token-use-and-cost) are optional and depend on provider reports.
+Descendant scoping, Git worktrees and these limits are coordination
 features. Code with shell access under the same UID can access other sessions
 and files. Use OS isolation for untrusted workloads. If the daemon is forcibly
 killed, check for orphan processes before resuming. On restart, unfinished

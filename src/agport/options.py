@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import permissions, session_skills
 from .adapters import ADAPTERS
-from .common import EFFORTS, PortError, session_options
+from .common import BUDGET_KEYS, EFFORTS, PortError, session_options
 
 SCHEMA_BYTES = 64 * 1024
 
@@ -64,6 +64,19 @@ def validate_answer(schema, answer):
 
 async def validate_options(provider, backend, parent, child_limit, options):
     options = {k: v for k, v in options.items() if v is not None}
+    for key in BUDGET_KEYS:
+        if parent and key in parent:
+            options.setdefault(key, parent[key])
+        if key not in options:
+            continue
+        value = options[key]
+        if key.endswith("tokens"):
+            if type(value) is not int or not 0 < value < 2**63:
+                raise PortError(f"{key} must be a positive integer below 2^63")
+        elif type(value) not in (int, float) or not 1e-12 <= value <= 1e12:
+            raise PortError(f"{key} must be a positive finite USD amount between 1e-12 and 1e12")
+        if parent and key in parent and value > parent[key]:
+            raise PortError(f"Cannot exceed parent's {key}")
     unsupported = options.keys() - set(session_options(provider, backend))
     if unsupported:
         raise PortError(f"{provider}/{backend} does not support {', '.join(sorted(unsupported))}")

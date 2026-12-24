@@ -16,6 +16,7 @@ EFFORTS = {name: adapter.efforts for name, adapter in ADAPTERS.items()}
 MAX_FRAME = 16 * 1024 * 1024
 LONG_POLL = 15
 REPORT_STATES = ("working", "blocked", "needs-input", "done")
+BUDGET_KEYS = ("max_tokens", "max_cost_usd", "max_session_tokens", "max_session_cost_usd")
 OVERVIEW_BYTES = 8192
 
 
@@ -47,6 +48,16 @@ def select_backend(provider, backend=None):
     return backend
 
 
+def budget_enforcement(provider, backend):
+    if backend == "pty" or provider == "echo":
+        return {}
+    if provider == "claude":
+        return {"tokens": "model_estimate", "cost_usd": "native"}
+    if provider == "codex" and backend == "exec":
+        return {"tokens": "turn_end"}
+    return {"tokens": "model"}
+
+
 def session_options(provider, backend):
     options = ["max_runtime", "max_children"]
     if provider in EFFORTS:
@@ -69,6 +80,9 @@ def session_options(provider, backend):
         options.extend(ADAPTERS[provider].options)
         if backend != "pty":
             options.append("output_schema")
+            options.extend(("max_tokens", "max_session_tokens"))
+            if provider == "claude":
+                options.extend(("max_cost_usd", "max_session_cost_usd"))
     return options
 
 
@@ -86,6 +100,7 @@ def capabilities():
                     "steer": can_steer(provider, backend),
                     "queue": provider in ADAPTERS,
                     "session_options": session_options(provider, backend),
+                    "budget_enforcement": budget_enforcement(provider, backend),
                     "permission_modes": list(ADAPTERS[provider].permission_modes)
                     if provider in ADAPTERS
                     else [],

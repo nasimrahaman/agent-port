@@ -78,13 +78,19 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--mcp docs` | `mcp=["docs"]` | Assign a registered MCP server on `new` or `adopt`. Repeat for more. |
 | `--output-schema FILE` | `output_schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` | Request and validate a JSON object every turn. Read `output` from the completed turn. Use `exec` or `protocol`. |
 | `--max-runtime 600` | `max_runtime=600` | Positive seconds until AGP interrupts each turn, including provider startup. |
+| `--max-tokens 80000` | `max_tokens=80000` | Stop a turn after reported token usage exceeds the limit. Codex exec can report only at completion. |
+| `--max-cost-usd 1` | `max_cost_usd=1` | Claude's native dollar budget for each turn. The CLI also accepts `--max-budget-usd`. |
+| `--max-session-tokens 200000` | `max_session_tokens=200000` | Token allowance shared across this session, all its turns and its descendants. |
+| `--max-session-cost-usd 3` | `max_session_cost_usd=3` | Shared USD allowance for a Claude tree. Alias `--max-session-budget-usd`. |
 | `--max-children 0` | `max_children=0` | Maximum open direct AGP children. Zero makes a leaf. Closing a child frees a slot. |
 | `--add-dir /path` | `add_dirs=["/path"]` | Request additional workspace directories from the provider. Repeat the flag for multiple paths. Prefer absolute paths. |
 | `--endpoint team` | `endpoint="team"` | Select a named provider profile in the private `$AGP_HOME/config.toml`. Same-provider children inherit their parent's selection. |
 | `--allow-endpoint codex:reviews` | `allow_endpoints=["codex:reviews"]` | Grant children an alternative profile. Repeat to grant more. Omit the prefix for the same provider. Children can pass along a subset. |
 | `--base-url https://gateway.example/v1 --api-key-env MY_KEY` | `base_url="https://gateway.example/v1", api_key_env="MY_KEY"` | Operator only. Use a daemon variable name or `--api-key-file PATH` (`api_key_file`) instead of a named profile. Never paste a key value. |
 
-Codex, Claude and Antigravity accept provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
+Set budgets on `new`. Check `providers` for `budget_enforcement`. Token limits require a coding provider on `exec` or `protocol`. USD limits require Claude throughout the affected subtree. Children can only tighten inherited limits. Steering shares the active turn's allowance. Queued work checks the remaining session budget when it starts. In-flight requests can overshoot. Echo supports only runtime and child limits.
+
+The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
 
 ## Automatic review
 

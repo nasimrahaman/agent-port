@@ -155,8 +155,13 @@ def claude():
                 emit(type="command_lifecycle", command_uuid=key, state="queued")
                 emit(type="user", isReplay=True, uuid="unrelated")
                 emit(**{**message, "parent_tool_use_id": "child", "isReplay": True})
-                if prompt == "steer-late":
-                    emit(type="result", subtype="success", result="early")
+                if prompt in ("steer-late", "steer-budget"):
+                    report = (
+                        {"usage": {"input_tokens": 10, "output_tokens": 5}, "total_cost_usd": 0.04}
+                        if prompt == "steer-budget"
+                        else {}
+                    )
+                    emit(type="result", subtype="success", result="early", **report)
                     emit(type="command_lifecycle", command_uuid=key, state="started")
                     emit(
                         type="system",
@@ -257,6 +262,22 @@ def claude():
             sys.exit(1)
         if prompt == "fail":
             emit(type="result", subtype="error", is_error=True, result="quota exceeded")
+            return
+        if prompt == "native-budget":
+            emit(
+                type="assistant",
+                message={"content": [], "usage": {"input_tokens": 42, "output_tokens": 1}},
+            )
+            emit(
+                type="result",
+                subtype="error_max_budget_usd",
+                is_error=True,
+                usage={"input_tokens": 0, "output_tokens": 0},
+                total_cost_usd=0.1,
+                modelUsage={
+                    "fixture": {"inputTokens": 42, "outputTokens": 9, "cacheReadInputTokens": 6}
+                },
+            )
             return
         if prompt == "details":
             claude_details(resumed)
@@ -554,6 +575,22 @@ def codex():
             codex_usage("different", 900)
         if prompt != "early":
             emit(id=turn["id"], result=ack)
+        if prompt == "budget-stream":
+            codex_usage("different", 500)
+            for value in (10, 10, 25):
+                emit(
+                    method="thread/tokenUsage/updated",
+                    params={
+                        "threadId": native,
+                        "turnId": turn_id,
+                        "tokenUsage": {
+                            "last": {"totalTokens": 10 if value == 10 else 15},
+                            "total": {"totalTokens": value},
+                        },
+                    },
+                )
+            assert read()["method"] == "turn/interrupt"
+            return
         if prompt.startswith("steer-"):
             for _ in range(2 if prompt == "steer-two" else 1):
                 message = read()
