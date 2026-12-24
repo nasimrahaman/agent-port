@@ -208,6 +208,28 @@ while True:
             flush=True,
         )
         print("unrelated log line" * 300, file=sys.stderr, flush=True)
+    if prompt == "details":
+        for state_name in ("ACTIVE", "DONE"):
+            step(
+                "tool",
+                n * 4 + 1,
+                state_name,
+                tool_info={
+                    "name": "run_command",
+                    "parameters": {"CommandLine": "run-check"},
+                    "output": "Command exited with code 2.\n\nCommand output:\ncheck failed",
+                },
+            )
+        for state_name in ("ACTIVE", "DONE"):
+            step(
+                "tool",
+                n * 4 + 2,
+                state_name,
+                tool_info={
+                    "name": "update_steps",
+                    "parameters": {"steps": [{"title": "Run check", "status": "failed"}]},
+                },
+            )
     if prompt == "tool":
         emit("result", status="WAITING")
         emit("result", status="RUNNING")

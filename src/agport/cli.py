@@ -220,6 +220,13 @@ def parser():
     logs.add_argument("--limit", type=int, default=100)
     logs.add_argument("--after", type=int, help="start after this sequence, defaults to tail")
     attach = command("attach", "follow session events (Ctrl-C detaches in read-only mode)", True)
+    for reader in (logs, attach):
+        reader.add_argument(
+            "--detail",
+            choices=("summary", "full"),
+            default="summary",
+            help="include structured tool calls, results and usage with full",
+        )
     mode = attach.add_mutually_exclusive_group()
     mode.add_argument("--after", type=int, default=0)
     mode.add_argument(
@@ -427,6 +434,15 @@ def search_results(rows, as_json):
 def print_event(event, as_json):
     stamp = time.strftime("%H:%M:%S", time.localtime(event["at"]))
     line = f"{stamp}  {event['seq']:>5}  {event['kind']:>12}  {event['text']}"
+    if (
+        not as_json
+        and "data" in event
+        and event["kind"] not in ("message", "prompt")
+        and len(event["data"]) > 1
+    ):
+        line = f"{stamp}  {event['seq']:>5}  {event['kind']:>12}  " + json.dumps(
+            event["data"], ensure_ascii=False
+        )
     output(event if as_json else line, as_json)
     sys.stdout.flush()
 
@@ -513,6 +529,8 @@ def execute(a):
     if op == "providers":
         return provider_results(client.providers(check=a.check), a.check, a.json)
     if op == "attach" and a.interactive:
+        if a.detail == "full":
+            raise PortError("Use --detail full without --interactive")
         if a.json:
             raise PortError("Interactive attachment needs a terminal. Omit --json.")
         from .terminal import attach
@@ -677,13 +695,20 @@ def execute(a):
     if op in ("logs", "attach"):
         if op == "logs":
             events = client.call(
-                "events", **args, after=a.after or 0, tail=a.after is None, limit=a.limit
+                "events",
+                **args,
+                after=a.after or 0,
+                tail=a.after is None,
+                limit=a.limit,
+                detail=a.detail,
             )
             if a.json:
                 output(events, True)
                 return
         else:
-            events = Session(a.session, client=client).events(after=a.after, follow=True)
+            events = Session(a.session, client=client).events(
+                after=a.after, follow=True, detail=a.detail
+            )
         for event in events:
             print_event(event, a.json)
         return

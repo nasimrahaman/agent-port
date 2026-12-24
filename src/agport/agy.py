@@ -192,6 +192,7 @@ async def turn(worker, session, prompt, emit):
         if kind not in ("init", "step_update", "result"):
             continue
         data = event.get(kind) or {}
+        emit.events.agy(kind, data)
         native = data.get("conversation_id") or event.get("conversation_id")
         if native and conversation != native:
             emit("native", native)
@@ -231,8 +232,7 @@ async def turn(worker, session, prompt, emit):
                     emit("tool", name)
                     seen.add(step)
                 if data.get("state") in ("DONE", "ERROR", "FAILED"):
-                    # Follow the same privacy policy as Claude and Codex. Tool
-                    # arguments and results can contain arbitrary secrets.
+                    # Preserve the metadata-only completion in the summary.
                     emit(
                         "tool_output",
                         json.dumps(

@@ -194,7 +194,16 @@ TOOLS = {
     "events": (
         "Read activity after a seq cursor. Advance after to the last seq returned.",
         ["session"],
-        {"session": SESSION, "after": NUMBER, "limit": {**NUMBER, "minimum": 1, "maximum": 500}},
+        {
+            "session": SESSION,
+            "after": NUMBER,
+            "limit": {**NUMBER, "minimum": 1, "maximum": 500},
+            "detail": {
+                **TEXT,
+                "enum": ["summary", "full"],
+                "description": "Use full for structured calls, results and usage.",
+            },
+        },
     ),
     "diff": (
         "Read Git status and tracked changes against HEAD.",

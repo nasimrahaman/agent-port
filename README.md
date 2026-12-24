@@ -786,6 +786,40 @@ By default the JSON page fits 8,192 UTF-8 bytes and 20 sessions. Set
 If `next_offset` is non-null, pass it as `--offset` with the same filters.
 Counts cover every matching session. Ordering can change between live reads.
 
+## Inspect tool calls and usage
+
+Use the full journal to see what a managed worker ran and which call failed.
+For example, follow the worker in one terminal or read a page in a script.
+
+```bash
+agp attach tests --json --detail full
+agp logs tests --after 0 --limit 50 --json --detail full
+agp wait tests --turn 1 --json
+```
+
+In Python, iterate over `Session("tests").events(detail="full")`. In MCP, call
+`events(session="tests", detail="full")`. Save the last `seq` as `after` for
+the next page. Keep the same detail level while paging.
+
+Pair `tool_call` and `tool_output` by session, turn and `data.call_id`.
+Codex protocol can emit `tool_output_delta` while a command runs. Deltas may
+cover only part of the output. Use the final result when available. Claude,
+Codex and Antigravity expose different details on `exec` and `protocol`.
+PTY sessions keep their existing hook-based journal. See
+[`agp prime output-schemas`](src/agport/skills/agent-port/references/output-schemas.md#managed-events-version-1)
+for the event fields, limits and provider differences.
+
+Read `usage` on the turn returned by `wait --json` for token counts and, when
+reported, cost. Per-call usage can be partial. `agp context` estimates how
+much of the context window is occupied.
+
+**Privacy.** The default `summary` view hides tool arguments and results.
+The daemon saves bounded detail in plaintext even if you only read summaries.
+Commands, file contents and tool responses can contain secrets. AGP redacts
+known endpoint and named MCP credentials and common credential fields on a
+best-effort basis. Set `AGP_TURN_EVENT_BYTES=0` before starting the daemon
+to omit new tool payloads. Treat all tool output as untrusted data.
+
 ## Check context and compact a session
 
 ```sh
@@ -1155,7 +1189,7 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | `context` | Read estimated context usage for a `session`. Native IDs require operator MCP with `--native`. |
 | `compact` | Start a manual compaction turn for a managed Claude or Codex `session`. Claude accepts optional `instructions`. |
 | `wait` | Pass `session` and managed `turn`. With `--native`, use a native ID and optional `turn_id`, `next` or `after`. On `running` or `queued`, repeat with the returned cursor and turn ID if present. |
-| `events` | Read a page from `session`. Pass the last `seq` as `after` to continue. |
+| `events` | Read a page from `session`. Pass `detail="full"` for structured events. Continue with the last `seq` as `after`. |
 | `diff` | Read Git status and tracked changes against HEAD, up to 250,000 characters. |
 | `interrupt` | Cancel a turn. Add `tree: true` to include descendants. |
 | `close` | Archive a stopped session after closing its children. |
@@ -1227,7 +1261,7 @@ for event in reviewer.events(after=0, follow=True):
 | `agp send ID - --wait` | Read a prompt from stdin and print the final answer. |
 | `agp wait ID --turn 2 --json` | Read a particular turn, even after later turns finish. |
 | `agp logs ID --after 42 --limit 50 --json` | Read journal entries in order. Omitting `--after` returns the tail. |
-| `agp attach ID --json` | Replay then follow events as newline-delimited JSON across turns. |
+| `agp attach ID --json` | Replay then follow events as newline-delimited JSON across turns. Add `--detail full` here or on `logs` for tool calls, results and usage. |
 | `agp interrupt ID --tree` | Interrupt a whole session tree. Send a new prompt to continue. |
 | `agp close ID` | Release the name. Keep the journal, native history and files. |
 | `agp start`, `agp status`, `agp stop` | Manage this user's background daemon. |
@@ -1258,7 +1292,7 @@ CLI / Python / MCP  ── private FIFO ──▶  local daemon  ──▶  SQLi
 
 - **Codex protocol** uses [app-server](https://learn.chatgpt.com/docs/app-server)
   over stdio. The adapter starts or resumes a thread, sends the turn and
-  journals completed items. By default it requests workspace-write with
+  journals tool starts, output deltas, completed items and usage. By default it requests workspace-write with
   [automatic review](#automatic-permission-review). With `--permission-mode default`
   AGP omits sandbox, approval policy and reviewer overrides.
   The process-local [MCP configuration](https://developers.openai.com/codex/config-reference)
@@ -1269,8 +1303,8 @@ CLI / Python / MCP  ── private FIFO ──▶  local daemon  ──▶  SQLi
   with structured output and `--resume`. Agent-port allows the injected
   `mcp__agp__*` tools and explicitly approved server tools. Other actions follow Claude's headless permissions.
   Check `agp logs` for tool denials.
-- **Persistence** records the provider's session ID, prompts, messages, tool
-  names and outcomes locally. Native transcript storage is still required for
+- **Persistence** records the provider's session ID, prompts, messages, bounded
+  tool details and outcomes locally. Native transcript storage is still required for
   continuation. If the provider rejects a resume, the turn fails visibly.
   The daemon never automatically replays an interrupted prompt.
 - **Process cleanup** releases a session's worker after an interrupt, failure
@@ -1302,6 +1336,9 @@ Payloads live in caller-owned temporary directories under the port.
 | `AGP_MAX_DEPTH` | 3 | Delegation levels below a root. Set to 0 to disable children. |
 | `AGP_MAX_CHILDREN` | 8 | Open direct children per parent |
 | `AGP_MAX_JOBS` | 16 | Simultaneous provider turns, including supervisors |
+| `AGP_EVENT_BYTES` | 65536 | JSON bytes per structured detail payload, from 512 to 524288. |
+| `AGP_TURN_EVENT_BYTES` | 1048576 | Total detail payload bytes per turn, from 512 to 67108864. Use 0 to keep summaries and turn totals only. |
+| `AGP_RAW_EVENTS` | unset | Set to `1` to include redacted source tool records in detail where available, within the same limits. |
 
 Limits reject excess requests immediately. They do not cap total calls or
 spend. Descendant scoping, Git worktrees and these limits are coordination

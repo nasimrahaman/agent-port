@@ -16,6 +16,7 @@ from . import (
     __version__,
     claude_live,
     context,
+    journal,
     mcp_registry,
     native,
     native_wait,
@@ -118,6 +119,7 @@ class Port:
     def __init__(self, root, depth=3, children=8, jobs=16):
         self.root = root
         self.store = Store(root / "port.db")
+        self.journal_limits = journal.Limits.from_env()
         self.endpoints = Endpoints(root, self.store.key_references())
         self.depth, self.children, self.jobs = depth, children, jobs
         self.tasks = {}
@@ -136,7 +138,7 @@ class Port:
         self.changed.set()
         self.changed = asyncio.Event()
 
-    def record(self, sid, number, kind, text):
+    def record(self, sid, number, kind, text, *, data=None):
         if not isinstance(text, str) or len(text) > 500000:
             raise PortError("Invalid or oversized provider output")
         if (
@@ -149,7 +151,10 @@ class Port:
             previous = self.store.get(sid)["native_id"]
             if previous and previous != text:
                 raise PortError("Provider returned a different session ID on resume")
-        seq = self.store.emit(sid, number, kind, text)
+        visibility = (
+            "summary" if self.journal_limits.turn and kind in ("tool", "tool_output") else None
+        )
+        seq = self.store.emit(sid, number, kind, text, visibility=visibility, data=data)
         self.notify()
         return seq
 
@@ -187,7 +192,7 @@ class Port:
         observed = None
         sandbox_denied = False
 
-        def emit(kind, text):
+        def emit(kind, text, *, data=None):
             nonlocal observed, sandbox_denied
             if (
                 kind == "denied"
@@ -204,7 +209,7 @@ class Port:
             if kind == "context":
                 self.store.measure(sid, number, text)
                 return
-            self.record(sid, number, kind, text)
+            self.record(sid, number, kind, text, data=data)
 
         if session["provider"] == "echo":
             emit("message", prompt)
@@ -241,7 +246,13 @@ class Port:
                 # Persistent protocols may only announce the policy at initialization.
                 emit("permission", worker.permission)
             channel = self.channels.get(sid)
-            answer = await worker.run(session, prompt, emit, channel)
+            events = journal.TurnJournal(
+                self.store, session, number, endpoint, self.journal_limits, emit, self.notify
+            )
+            try:
+                answer = await worker.run(session, prompt, events, channel)
+            finally:
+                events.finish()
             if not isinstance(answer, str) or len(answer) > 500000:
                 raise PortError("Invalid or oversized provider answer")
             answer = endpoint.redact(answer)
@@ -846,7 +857,9 @@ class Port:
                 raise PortError("Expected a nonnegative cursor and limit from 1 to 500")
 
             def events():
-                page = self.store.events(sid, after, limit, args.get("tail", False))
+                page = self.store.events(
+                    sid, after, limit, args.get("tail", False), args.get("detail", "summary")
+                )
                 return page, bool(page) or bool(self.store.get(sid)["closed"])
 
             return await self.poll(events, args.get("timeout", 0))

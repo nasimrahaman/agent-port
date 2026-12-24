@@ -79,6 +79,58 @@ def claude_mode():
         return os.environ.get("AGP_FIXTURE_CLAUDE_MODE", mode)
 
 
+def claude_details(resumed):
+    calls = [
+        ("Bash", {"command": "run-check", "token": "private-field"}),
+        ("Edit", {"file_path": "example.py", "old_string": "a", "new_string": "b"}),
+        ("TodoWrite", {"todos": [{"content": "check", "status": "in_progress"}]}),
+    ]
+    for i, (name, args) in enumerate(calls):
+        ident = "c" + str(i)
+        parent = "task1" if not i else None
+        emit(
+            type="assistant",
+            parent_tool_use_id=parent,
+            message={
+                "id": "m" + ident,
+                "model": "child" if parent else "fixture",
+                "content": [{"type": "tool_use", "name": name, "id": ident, "input": args}],
+                "usage": {"input_tokens": 10, "output_tokens": 2},
+            },
+        )
+        emit(
+            type="user",
+            parent_tool_use_id=parent,
+            message={
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": ident,
+                        "is_error": not i,
+                        "content": "check failed" if not i else "done",
+                    },
+                ]
+            },
+            tool_use_result={"exitCode": 2} if not i else {},
+        )
+    emit(
+        type="assistant",
+        message={
+            "id": "mc2",
+            "content": [{"type": "text", "text": "finished"}],
+            "usage": {"input_tokens": 10, "output_tokens": 2},
+        },
+    )
+    emit(
+        type="result",
+        subtype="success",
+        result="finished",
+        num_turns=3,
+        usage={"input_tokens": 30, "cache_read_input_tokens": 8, "output_tokens": 6},
+        total_cost_usd=0.15 if resumed else 0.1,
+    )
+
+
 def claude():
     streaming = "--input-format" in args
     assert streaming or "-p" in args
@@ -206,6 +258,12 @@ def claude():
         if prompt == "fail":
             emit(type="result", subtype="error", is_error=True, result="quota exceeded")
             return
+        if prompt == "details":
+            claude_details(resumed)
+            if not streaming:
+                return
+            resumed = True
+            continue
         text = answer(prompt, resumed)
         emit(
             type="assistant",
@@ -251,6 +309,81 @@ def command_result(prompt, protocol=False):
     return item
 
 
+def codex_details(prompt, resumed, params=None):
+    command = {
+        "id": "c0",
+        "command": "run-check",
+        "type": "commandExecution" if params else "command_execution",
+    }
+    edit = {
+        "id": "c1",
+        "type": "fileChange" if params else "file_change",
+        "changes": [
+            {
+                "path": "example.py",
+                "kind": {"type": "update"} if params else "update",
+                "diff": "-a\n+b",
+            }
+        ],
+    }
+    mcp = {
+        "id": "c2",
+        "type": "mcpToolCall" if params else "mcp_tool_call",
+        "server": "demo",
+        "tool": "lookup",
+        "arguments": {"key": "x"},
+        "result": {"content": [{"type": "text", "text": "found"}]},
+    }
+    n = 2 if resumed else 1
+    if not params:
+        emit(type="item.started", item=command)
+        output = "🐍\n" * 80000 if prompt == "big" else "check failed"
+        emit(type="item.completed", item={**command, "aggregated_output": output, "exit_code": 2})
+        for item in (
+            edit,
+            mcp,
+            {"type": "todo_list", "items": [{"text": "check", "completed": True}]},
+        ):
+            emit(type="item.completed", item=item)
+        emit(type="item.completed", item={"type": "agent_message", "text": "finished"})
+        emit(
+            type="turn.completed",
+            usage={"input_tokens": n * 30, "cached_input_tokens": n * 8, "output_tokens": n * 6},
+        )
+        return
+    emit(method="item/started", params={**params, "item": command})
+    for extra, text in [
+        ({"threadId": "unrelated"}, "foreign"),
+        ({"turnId": "old"}, "stale"),
+        ({}, "check"),
+    ]:
+        emit(
+            method="item/commandExecution/outputDelta",
+            params={**params, **extra, "itemId": "c0", "delta": text},
+        )
+    if prompt == "live":
+        while not Path("finish").exists():
+            time.sleep(0.02)
+    emit(
+        method="turn/plan/updated",
+        params={**params, "plan": [{"step": "check", "status": "completed"}]},
+    )
+    for item in ({**command, "aggregatedOutput": "check failed", "exitCode": 2}, edit, mcp):
+        emit(method="item/completed", params={**params, "item": item})
+    last = {"inputTokens": 30, "cachedInputTokens": 8, "outputTokens": 6, "totalTokens": 36}
+    for _ in range(2):
+        emit(
+            method="thread/tokenUsage/updated",
+            params={
+                **params,
+                "tokenUsage": {
+                    "last": last,
+                    "total": {key: value * n for key, value in last.items()},
+                },
+            },
+        )
+
+
 def codex_exec():
     assert "--json" in args and args[-1] == "-"
     prompt = sys.stdin.read()
@@ -262,6 +395,8 @@ def codex_exec():
     if prompt == "sandbox-startup":
         print("error running landlock: Sandbox(LandlockRestrict)\nprivate-detail", file=sys.stderr)
         sys.exit(1)
+    if prompt in ("details", "big"):
+        return codex_details(prompt, resume in args)
     emit(type="item.completed", item=command_result(prompt))
     emit(
         type="item.completed",
@@ -446,11 +581,17 @@ def codex():
             emit(id=33, method="item/commandExecution/requestApproval", params={})
             assert read()["result"]["decision"] == "decline"
         params = {"threadId": native, "turnId": turn_id}
-        for item in [
-            command_result(prompt, protocol=True),
-            {"type": "agentMessage", "text": answer(prompt, resumed)},
-        ]:
-            emit(method="item/completed", params={**params, "item": item})
+        if prompt in ("details", "live", "early"):
+            codex_details(prompt, resumed, params)
+        else:
+            emit(
+                method="item/completed",
+                params={**params, "item": command_result(prompt, protocol=True)},
+            )
+        emit(
+            method="item/completed",
+            params={**params, "item": {"type": "agentMessage", "text": answer(prompt, resumed)}},
+        )
         result = {"id": turn_id, "status": "completed"}
         if prompt == "fail":
             result.update(status="failed", error={"message": "quota exceeded"})
