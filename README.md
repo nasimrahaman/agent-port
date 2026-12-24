@@ -4,8 +4,8 @@
 the answer from a different process. Agents can do the same for their own children.
 
 `agp` is a local Python daemon with a CLI, a Python client, a stdio MCP server,
-and a read-only dashboard. It runs Claude Code and Codex through their native
-interfaces. The standard installation includes `websockets` for live Codex control.
+and a read-only dashboard. It runs Claude Code, Codex and Antigravity (`agy`)
+through their native interfaces. The standard installation includes `websockets` for live Codex control.
 
 ## Try it in a minute
 
@@ -39,7 +39,7 @@ even if the initiating CLI has exited. Features added since the old daemon
 started may be unavailable until the upgrade finishes. Once upgraded, run
 `agp providers --check --json` to see readiness and supported session settings.
 Use `agp context ID` to check token usage and `agp compact ID --wait` to
-summarize an idle managed conversation on `exec` or `protocol`.
+summarize an idle managed Claude or Codex conversation on `exec` or `protocol`.
 
 `agp status --json` reports `client_version`, `daemon_version` and
 `upgrade_pending` without starting or replacing the daemon. Versions through
@@ -84,17 +84,18 @@ from 0.1.0, the new daemon migrates the SQLite journal on startup.
 
 ```sh
 agp providers --check --json
+agp new agy -n audit -p "Review the diff for regressions." --wait
 agp new claude --backend protocol -n plan -p "Summarize the architecture."
 agp new codex --backend exec -n review -p "Review the last commit."
 agp new claude --backend pty -n pair -p "Walk me through the test failures."
 agp attach pair --interactive
 ```
 
-| Backend | Codex | Claude Code | Process lifetime |
-| --- | --- | --- | --- |
-| `exec` | `codex exec --json` | `claude -p` (default) | One process per turn |
-| `protocol` | `codex app-server` (default) | Bidirectional `stream-json` | Reused across turns |
-| `pty` | `codex --no-daemon` | Interactive `claude` | Reused in a private pseudoterminal |
+| Backend | Codex | Claude Code | Antigravity | Process lifetime |
+| --- | --- | --- | --- | --- |
+| `exec` | `codex exec --json` | `claude -p` (default) | `agy -p` | One process per turn |
+| `protocol` | `codex app-server` (default) | Bidirectional `stream-json` | Bidirectional `stream-json` (default) | Reused across turns |
+| `pty` | `codex --no-daemon` | Interactive `claude` | Unsupported | Reused in a private pseudoterminal |
 
 Agent-port owns the process group, turn numbers, scheduling and journal for
 all three modes. The first prompt starts the process. Choose the backend once
@@ -107,6 +108,58 @@ For interactive workflows, choose `pty` and use the same `send`, `wait`,
 `interrupt` and `close` commands. `show --json` and `ls --managed --json` include the
 backend and current provider PID when resident. Treat the session ID as the
 stable handle.
+
+### Antigravity CLI
+
+Install [Antigravity CLI](https://antigravity.google/docs/install/), run
+`agy login` and check `agp providers --check`. The adapter uses the
+[headless interface](https://antigravity.google/docs/cli/headless/) and
+`--no-server` from the 1.6 series. Tested with `agy 1.6.4`.
+
+```sh
+agp new agy -n reviewer --effort high --instructions "Review only." -p "Find a risky change."
+agp wait reviewer --json
+agp send reviewer "Suggest a test for it." --effort low --wait
+agp context reviewer
+agp close reviewer
+```
+
+The default `protocol` backend sends prompts over stdin. `exec` passes the
+prompt to `-p`, so it appears in process listings and must be under 128 KiB.
+AGP disables slash command expansion on both backends. On restart or effort
+changes, AGP resumes the recorded `conversation_id` with `--conversation`.
+An interrupt stops the worker. Use `send` to continue the same conversation.
+
+The `usage` object on `wait --json` reports per-turn token counts. AGP subtracts
+previous cumulative counters across process restarts. On first adoption or
+after an interruption, only observed model calls may be available. The context
+estimate uses the last model call and leaves the window size unknown.
+Antigravity's saved-conversation maintenance command operates on storage.
+AGP leaves manual context compaction and interactive PTY attachment disabled for `agy`.
+
+The following operator options apply to `agy`. Children inherit the parent's
+Antigravity permissions and extra MCP configuration.
+
+| CLI | Python and standalone MCP | Effect |
+| --- | --- | --- |
+| `--permission-mode plan` | `permission_mode="plan"` | Select `default`, `plan`, `auto`, `workspace` (alias for `accept-edits`), `accept-edits` or `bypass`. Omit to use the CLI's configured mode. |
+| `--sandbox` | `sandbox=True` | Request the Antigravity terminal sandbox. |
+| `--allow-tool RULE`, `--deny-tool RULE` | `allowed_tools`, `disallowed_tools` | Repeatable permission rules, passed as arrays in Python and MCP. |
+| `--tool-permission strict` | `tool_permission="strict"` | Choose `request-review`, `strict`, `proceed-in-sandbox` or `always-proceed`. |
+| `--mcp-config PATH` | `mcp_config` | Private JSON file with an `mcpServers` object. Reserve `agp` for the injected server. Use a trusted file owned by you with mode 0600. |
+
+AGP requires the daemon startup opt-in `AGP_ALLOW_BYPASS=1` for `bypass` or
+`always-proceed`. These settings can allow arbitrary commands without review.
+A headless permission denial records a `denied` event and fails the turn even
+when the CLI exits successfully. Check `agp logs ID` before retrying.
+
+AGP passes permission and model provider settings through
+[`--settings`](https://antigravity.google/docs/cli/reference/). The CLI rejects
+`mcpServers` there. Each worker gets a private temporary directory via
+`--add-dir` containing [MCP configuration](https://antigravity.google/docs/mcp/)
+and standing instructions under `.agents/`. AGP preapproves the scoped
+`mcp(agp/*)` tools and removes that directory when the worker exits. The
+project and user configuration files stay untouched.
 
 ### Set a worker's defaults and limits
 
@@ -125,13 +178,13 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | Option | Effect |
 | --- | --- |
 | `--effort LEVEL` | Choose default reasoning effort. Override one managed `exec` or `protocol` turn with `send --effort`. The available levels depend on the model. |
-| `--instructions TEXT` | Append standing guidance to Codex developer instructions or Claude's system prompt. The user's prompt stays separate. |
+| `--instructions TEXT` | Append standing guidance to Codex developer instructions, Claude's system prompt or Antigravity workspace rules. The user's prompt stays separate. |
 | `--output-schema FILE` | Require each `exec` or `protocol` answer to match a JSON object schema. AGP reads the file once and stores its contents. |
 | `--max-runtime SECONDS` | Interrupt each turn at its wall-clock limit, including provider startup. A waiter's `--timeout` only stops waiting. |
 | `--max-children N` | Cap open direct AGP children. Use 0 to disable AGP delegation. Close finished children to free slots. |
 | `--add-dir DIR` | Request another workspace directory from the provider. Repeat for more directories. Relative paths resolve from the caller's directory. |
 
-Codex and Claude support these options on `exec` and `protocol`. PTY
+Codex, Claude and Antigravity support these options on `exec` and `protocol`. PTY
 accepts effort at launch and has no schema support. Echo supports only
 the two limits. Children inherit both limits and may tighten them. Each
 child must explicitly request any extra directories from its parent's
@@ -161,7 +214,7 @@ before launching the provider.
 
 ### API gateways and keys
 
-Apply a gateway to one managed session on any Claude or Codex backend.
+Apply a gateway to one managed Claude, Codex or Antigravity session.
 `MY_KEY` below is the **name** of a variable available when the daemon started.
 Keep credentials out of URLs, prompts, command arguments and session settings.
 
@@ -213,8 +266,13 @@ fails the turn. Fix the configuration before sending another prompt.
   [model provider](https://developers.openai.com/codex/config-reference/)
   with `wire_api = "responses"`. Specify the API root including any `/v1`
   prefix. The gateway must support the Responses API.
-- Optional `header_env` maps extra header names to daemon environment variable
-  names for either CLI. AGP supplies the values through the provider process
+- For Antigravity, use `[providers.agy.endpoints.team]` with `api_key_env`
+  or `api_key_file`. AGP sets `GEMINI_API_KEY` and `modelProvider = "gemini"`.
+  An optional `base_url` sets `GOOGLE_GEMINI_BASE_URL`. For Application Default
+  Credentials, use `adc = true` in place of a key reference, optionally with
+  `quota_project` and `location`. The daemon also recognizes `AGY_ADC_AUTH=true`.
+- On Claude and Codex, optional `header_env` maps extra header names to daemon
+  environment variable names. AGP supplies the values through the provider process
   environment. Native provider config files stay untouched.
 
 AGP rereads profiles and key files before each turn and readiness check.
@@ -251,7 +309,7 @@ of the daemon environment.
 ### Check provider readiness
 
 `agp providers` lists installed CLIs, default backends and capabilities without
-launching either CLI. Add `--check` to see CLI versions, sign-in state and local
+launching any CLI. Add `--check` to see CLI versions, sign-in state and local
 readiness. Use `agp providers --check --json`, Python `Client().providers(check=True)`
 or MCP `providers(check=true)` before choosing a worker.
 
@@ -260,10 +318,11 @@ Each entry in `backends` lists `session_options`, `effort_levels` and
 version and model determine which levels actually work.
 
 The daemon checks the default route for each provider. It runs `--version`
-and, for login-based setups, `codex login status` or `claude auth status --json`.
+and, for login or ADC setups, `codex login status`, `claude auth status --json`
+or `agy login --status`.
 Commands run in parallel with a five-second timeout. The checks send no prompts.
 
-- `auth_mode` is `login`, `api_key` or `unknown`. `endpoint` is the configured
+- `auth_mode` is `login`, `api_key`, `adc` or `unknown`. `endpoint` is the configured
   host without port or path, or null when no host is configured.
 - `ready` requires a recognizable CLI version plus confirmed login or locally
   available API credentials. Echo is always ready.
@@ -309,18 +368,20 @@ to link it for each provider CLI on your `PATH`. To set up just one provider
 or prepare a machine before its CLI is installed, name it explicitly.
 
 ```sh
-agp skill install              # detect codex and claude on PATH
+agp skill install              # detect codex, claude and agy on PATH
 agp skill install codex        # only Codex
 agp skill install claude       # only Claude Code
-agp skill status --json        # check both user-level locations
+agp skill install agy          # only Antigravity
+agp skill status --json        # check all user-level locations
 agp skill uninstall claude     # remove the matching Claude link
-agp skill uninstall            # remove matching links for both providers
+agp skill uninstall            # remove matching links for all providers
 ```
 
 | Provider | User-level link |
 | --- | --- |
 | [Codex](https://learn.chatgpt.com/docs/build-skills) | `~/.agents/skills/agent-port` |
 | [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/agent-port` or `$CLAUDE_CONFIG_DIR/skills/agent-port` |
+| [Antigravity](https://antigravity.google/docs/skills/) | `~/.gemini/config/skills/agent-port` |
 
 These commands run offline. The links point to the directory printed by
 `agp prime --path`, so package updates at the same path update the skill.
@@ -415,7 +476,7 @@ agp context reviewer
 
 `context` reads the last observed token counts without sending a prompt,
 spending model quota or adopting an external session. It also accepts
-`claude:ID` and `codex:ID` for operators. Look for `context` in
+`claude:ID`, `codex:ID` and `agy:ID` for operators. Look for `context` in
 `show --json`, `overview --json`, and the dashboard. The reading can lag
 an active turn. Compare its `turn` and `observed_at` with the latest activity.
 
@@ -429,7 +490,8 @@ an active turn. Compare its `turn` and `observed_at` with the latest activity.
 ```
 
 Counts estimate current occupancy from the latest provider measurement.
-Codex reports the most recent request's total. Claude usage includes
+Antigravity estimates tokens from its most recent model step and leaves
+the context window unknown. Codex reports the most recent request's total. Claude usage includes
 cached input and output from the latest main assistant response. The
 model's full window can exceed Claude's auto-compaction threshold. A
 Claude `/context` report uses the effective window when available. External
@@ -492,7 +554,7 @@ MCP searches only managed sessions by default. An operator can opt into
 native history with `agp mcp --native`. Managed agents can search only
 their descendants' AGP journals.
 
-## Pick up a session from Claude Code or Codex
+## Pick up a session from Claude Code, Codex or Antigravity
 
 You can start agents as usual in their own terminals. On the same host and
 under the same OS account, run
@@ -504,6 +566,7 @@ agp ls --all                      # also include closed managed sessions
 agp discover                      # only open native sessions outside this port
 agp discover --all --json         # include saved native conversations
 agp discover --provider claude
+agp discover --provider agy --all
 agp dashboard --native            # opt in to observing open native sessions
 ```
 
@@ -514,7 +577,7 @@ agents can only list their descendants. Python's `Client().list()` and MCP
 `Client().list(native=True)` for the same view as `agp ls`.
 
 Copy a native ID from `agp ls` or `agp discover`. Look for the provider prefix
-`claude:` or `codex:`. A unique prefix of the UUID (at least six
+`claude:`, `codex:` or `agy:`. A unique prefix of the UUID (at least six
 characters) also works after the colon. For example, with your own ID in
 `ref`, you can read the transcript without sending a message.
 
@@ -527,9 +590,19 @@ agp inspect "$ref" --after 0 --json
 Inspection shows prompts, assistant messages and recognized tool names.
 Providers can buffer those records. A newly opened session may have no
 transcript until its first message. The default page covers up to 30 events
-from the final 4 MiB. Pass the JSON page's `cursor` to `--after` to read forward.
-Native cursors are byte offsets, separate from managed event numbers.
+from recent history (the final 4 MiB for Claude and Codex).
+Pass the JSON page's `cursor` to `--after` to read forward.
+Claude and Codex cursors are byte offsets. Antigravity uses step cursors.
 With `--follow --json`, each line is an event and `seq` is its cursor.
+
+Antigravity 1.6 discovery reads `~/.gemini/antigravity-cli/`. AGP checks
+writer locks under `presence/`, workspace metadata in
+`conversation_summaries.db` and completed steps in `conversations/ID.db`.
+It reads recognized prompt, reply, tool name and usage fields only. This is
+a best-effort view of the CLI's local storage format. A new conversation can
+appear before its metadata is saved. An external `agy:` wait uses an idle
+summary and the last visible reply. Close an open Antigravity session in
+its original terminal before sending to it from AGP.
 
 ### Wait for an external reply
 
@@ -551,14 +624,14 @@ matching result returns an error. Use `--next` to wait for future activity.
 
 Use a timeout when the provider may buffer its transcript or require user
 input. Exit 124 leaves work running. With `--json`, keep the returned
-`turn_id` or `after` for another read. A byte cursor selects a position in
+`turn_id` or `after` for another read. A cursor selects a position in
 the transcript, so verify who sent the prompt if several people or agents
 share the session. Inspect an uncertain result before sending anything else.
 
 ### Send to a native ID
 
 Use the same command for a managed ID, a name or a provider-prefixed ID.
-For example, set `ref` to a `claude:...` or `codex:...` reference you want to continue.
+For example, set `ref` to a `claude:...`, `codex:...` or `agy:...` reference you want to continue.
 
 ```sh
 agp send "$ref" "Where did we leave off?" --json
@@ -755,7 +828,7 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | `search` | Find a literal `query` in visible prompts and replies. Filter by `provider`, `cwd`, `since`, `open` and `limit`. |
 | `send` | Submit a `prompt` to a `session` with optional one-turn `effort`. Save the returned `turn`. |
 | `context` | Read estimated context usage for a `session`. Native IDs require operator MCP with `--native`. |
-| `compact` | Start a manual compaction turn for a managed `session`. Claude accepts optional `instructions`. |
+| `compact` | Start a manual compaction turn for a managed Claude or Codex `session`. Claude accepts optional `instructions`. |
 | `wait` | Pass `session` and managed `turn`. With `--native`, use a native ID and optional `turn_id`, `next` or `after`. On `running`, repeat with the returned cursor and turn ID if present. |
 | `events` | Read a page from `session`. Pass the last `seq` as `after` to continue. |
 | `diff` | Read Git status and tracked changes against HEAD, up to 250,000 characters. |
@@ -891,6 +964,7 @@ Payloads live in caller-owned temporary directories under the port.
 
 | Startup variable | Default | Scope |
 | --- | ---: | --- |
+| `AGP_ALLOW_BYPASS` | unset | Set to 1 to permit explicit Antigravity bypass requests. |
 | `AGP_MAX_DEPTH` | 3 | Delegation levels below a root. Set to 0 to disable children. |
 | `AGP_MAX_CHILDREN` | 8 | Open direct children per parent |
 | `AGP_MAX_JOBS` | 16 | Simultaneous provider turns, including supervisors |
@@ -912,12 +986,12 @@ python -m unittest discover -s tests -v
 ```
 
 The integration suite runs isolated daemons and executable protocol fixtures
-for both providers. It requires Git and makes no live model calls. The Codex
+for all three providers. It requires Git and makes no live model calls. The Codex
 app-server protocol is experimental. Check compatibility after CLI upgrades.
 
 ### Live delegation check
 
-The separate smoke test requires both CLIs to be installed and signed in.
+The separate smoke test requires Codex and Claude Code to be installed and signed in.
 It uses real provider quota. It asks Codex to delegate to Claude, then Claude
 to delegate to Codex. The test checks the parent IDs, MCP calls, and final file
 contents in a disposable Git worktree. The provider CLIs may keep their own

@@ -48,6 +48,7 @@ class NativeCase(unittest.TestCase):
             executable.chmod(0o700)
         env = patch.dict(
             os.environ,
+            HOME=str(self.root),
             CLAUDE_CONFIG_DIR=str(cl),
             CODEX_HOME=str(cx),
             AGP_HOME=str(self.root / "port"),

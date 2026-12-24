@@ -12,7 +12,16 @@ import signal
 from pathlib import Path
 
 from . import __version__, claude_live, context, native, native_wait, providers, transport, upgrade
-from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
+from .adapters import ADAPTERS
+from .common import (
+    LONG_POLL,
+    PortError,
+    ProviderInterrupted,
+    capabilities,
+    ensure_home,
+    frame,
+    select_backend,
+)
 from .control import control
 from .endpoints import Endpoints, host
 from .options import check_effort, validate_answer, validate_options
@@ -54,9 +63,17 @@ async def diff(cwd, env):
     return data[:250000] + ("\n[truncated]" if len(data) > 250000 else "")
 
 
-def check_prompt(prompt, backend=None):
+def check_prompt(prompt, backend=None, provider=None):
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 250000:
         raise PortError("Expected a nonempty prompt of at most 250000 characters")
+    if (
+        provider == "agy"
+        and backend == "exec"
+        and ("\0" in prompt or len(prompt.encode()) >= 131072)
+    ):
+        raise PortError(
+            "agy exec prompts must be smaller than 128 KiB and contain no NUL. Use protocol for larger prompts."
+        )
     if backend == "pty":
         if any((ord(c) < 32 and c not in "\t\n\r") or c == "\x7f" for c in prompt):
             raise PortError("PTY prompts cannot contain terminal control characters")
@@ -105,7 +122,7 @@ class Port:
     def record(self, sid, number, kind, text):
         if not isinstance(text, str) or len(text) > 500000:
             raise PortError("Invalid or oversized provider output")
-        if worker := self.workers.get(sid):
+        if kind != "usage" and (worker := self.workers.get(sid)):
             text = worker.endpoint.redact(text)
         if kind == "native":
             previous = self.store.get(sid)["native_id"]
@@ -166,6 +183,8 @@ class Port:
                 idle = next(key for key in self.workers if key not in self.tasks)
                 await self.release(idle)
             worker = providers.Worker(endpoint)
+            if session["native_id"] and session["provider"] == "agy":
+                worker.totals = self.store.usage_totals(sid)
         self.workers[sid] = worker
         keep = False
         try:
@@ -191,6 +210,8 @@ class Port:
                 )
             )
             return answer
+        except ProviderInterrupted:
+            raise
         except Exception as exc:  # noqa: BLE001 - even malformed responses may echo credentials
             raise PortError(endpoint.redact(str(exc) or type(exc).__name__)) from None
         finally:
@@ -214,7 +235,7 @@ class Port:
             if expired:
                 raise asyncio.CancelledError
             self.store.finish(sid, number, "completed", answer=answer)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ProviderInterrupted):
             error = f"Maximum runtime exceeded ({runtime}s)" if expired else "Turn interrupted"
             self.store.finish(sid, number, "interrupted", error=error)
         except Exception as e:  # noqa: BLE001 - malformed provider replies fail only this turn
@@ -229,7 +250,11 @@ class Port:
             raise PortError("Concurrent turn limit reached")
 
     def compact(self, session, instructions=None):
-        if session["provider"] == "echo" or session["backend"] == "pty":
+        if (
+            session["provider"] == "echo"
+            or not ADAPTERS[session["provider"]].compact
+            or session["backend"] == "pty"
+        ):
             raise PortError(
                 "Compaction requires a managed Codex or Claude exec or protocol session"
             )
@@ -244,7 +269,7 @@ class Port:
         return self.send(session, prompt, operation="compact")
 
     def send(self, session, prompt, *, source=None, effort=None, operation="send"):
-        check_prompt(prompt, session["backend"])
+        check_prompt(prompt, session["backend"], session["provider"])
         session = {**session, "operation": operation}
         if effort is not None:
             if session["backend"] == "pty" or session["provider"] == "echo":
@@ -321,7 +346,7 @@ class Port:
         ):
             raise PortError("Invalid model")
         if prompt is not None:
-            check_prompt(prompt, backend)
+            check_prompt(prompt, backend, provider)
         parent = self.ancestor(scope)
         if options is not None and not isinstance(options, dict):
             raise PortError("Expected a session options object")
@@ -494,6 +519,8 @@ class Port:
                     )
             elif owner:
                 raise PortError(f"Use managed session {owner}")
+            if item.provider == "agy":
+                raise PortError("Antigravity session is open. Exit it before resuming with AGP.")
             if op != "native_interrupt":
                 check_prompt(args["prompt"])
             anchor = native_wait.capture(item) if args.get("watch") else None

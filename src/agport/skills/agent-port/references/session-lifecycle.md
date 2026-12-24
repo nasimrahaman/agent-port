@@ -16,9 +16,9 @@ Prefer a new session for independent review, a different provider or workspace, 
 
 The daemon launches the provider on the first prompt. `exec` releases it after each turn. `protocol` and `pty` reuse it until close, cancellation, failure, daemon shutdown or eviction of an idle worker at the process limit. The daemon stores the native conversation ID to resume on later sends. The provider also needs its own local history. A disconnected client can return later and wait by managed ID and turn.
 
-Use `protocol` for structured multi-turn work. Choose `pty` when a human needs the real provider terminal. The operator can run `agp attach ID -i` during an active turn. Ctrl-] detaches, Ctrl-C interrupts. Use normal `agp send` for follow-ups. The initial PTY prompt may appear in process listings. Keep PTY input under 128 KiB and avoid terminal control codes.
+Use `protocol` for structured multi-turn work. Choose `pty` for a Claude or Codex terminal. The operator can run `agp attach ID -i` during an active turn. Ctrl-] detaches, Ctrl-C interrupts. Use normal `agp send` for follow-ups. The initial PTY prompt may appear in process listings. Keep PTY input under 128 KiB and avoid terminal control codes.
 
-Choose settings on `new` and inspect them with `agp show ID --json`. AGP reapplies them on provider restart. Instructions extend the native system or developer instructions, separate from user messages. Changing Claude protocol effort resumes the same conversation in a fresh process. PTY effort stays fixed at launch. For other defaults, start a new session.
+Choose settings on `new` and inspect them with `agp show ID --json`. AGP reapplies them on provider restart. Instructions extend the native system or developer instructions or Antigravity workspace rules, separate from user messages. Changing Claude or Antigravity protocol effort resumes the same conversation in a fresh process. PTY effort stays fixed at launch. For other defaults, start a new session.
 
 Children inherit `max_children` and `max_runtime` and can lower either. The daemon's limits always apply. Request extra directories explicitly from the parent's `add_dirs` list. Each turn has its own runtime limit. To interrupt a whole subtree use `agp interrupt ID --tree`.
 
@@ -36,7 +36,9 @@ Keep a single writer. For a loaded external thread on the local Codex daemon, `a
 
 For open Claude sessions, `agp send claude:UUID "message"` posts to the peer inbox. Claude can hold or drop a message. Use the original terminal for approvals and interruptions. Add `--wait --timeout 120` to observe a reply. Attribution is inferred, and a busy inbox requires a matching prompt record first. Inspect an uncertain result before retrying.
 
-For either provider, `agp wait REF` observes an external conversation without sending or adopting. `--next` skips existing completions. A live Codex `send --wait` follows the acknowledged turn, including any earlier work in a steered turn.
+For Antigravity, use `agp inspect agy:UUID` to read visible conversation steps. Close the other terminal's session before resuming it with `agp send agy:UUID "message"`.
+
+For all three providers, `agp wait REF` observes an external conversation without sending or adopting. `--next` skips existing completions. A live Codex `send --wait` follows the acknowledged turn, including any earlier work in a steered turn.
 
 ## Finish or hand off
 

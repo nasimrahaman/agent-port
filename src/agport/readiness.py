@@ -7,18 +7,15 @@ import re
 import signal
 from contextlib import suppress
 
+from .adapters import ADAPTERS
 from .common import PortError, capabilities
 from .endpoints import Endpoints
 
 TIMEOUT = 5
 MAX_OUTPUT = 16384
-STATUS_ARGS = {
-    "codex": ("login", "status"),
-    "claude": ("auth", "status", "--json"),
-    "agy": ("login", "--status"),
-}
+STATUS_ARGS = {name: adapter.status_args for name, adapter in ADAPTERS.items()}
 VERSION = re.compile(
-    r"(?:codex(?:-cli)? |claude(?: code)? )?v?"
+    r"(?:codex(?:-cli)? |claude(?: code)? |agy |antigravity(?: cli)? )?v?"
     r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)[.0-9]*)?)"
     r"(?: \(Claude Code\))?",
     re.IGNORECASE,
@@ -39,7 +36,7 @@ async def _probe(provider, *args, env):
     # Codex writes login status to stderr. Keep warnings separate from Claude JSON.
     try:
         proc = await asyncio.create_subprocess_exec(
-            provider,
+            ADAPTERS[provider].binary,
             *args,
             env=env,
             stdin=asyncio.subprocess.DEVNULL,

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__, context
+from .adapters import ADAPTERS
 from .common import MAX_FRAME, PortError, frame, home, select_backend
 from .endpoints import Endpoints
 
@@ -21,9 +22,10 @@ class Launch:
     argv: list[str]
     cwd: str
     env: dict[str, str]
+    workspace: tempfile.TemporaryDirectory | None = None
 
 
-def launch(session, *, schema_path=None, endpoint=None):
+def launch(session, *, schema_path=None, endpoint=None, prompt=None):
     sid = session["id"]
     backend = select_backend(session["provider"], session.get("backend"))
     endpoint = endpoint or Endpoints().for_session(session)
@@ -40,76 +42,92 @@ def launch(session, *, schema_path=None, endpoint=None):
             "You can delegate to child sessions with the agp MCP tools. "
             "Wait for their results and check their work. Only delegate when useful."
         )
-    instructions = session.get("instructions")
     effort = session.get("turn_effort", session.get("effort"))
     directories = session.get("add_dirs", [])
     for folder in directories:
         if not Path(folder).is_dir() or str(Path(folder).resolve()) != folder:
             raise PortError(f"Extra directory changed or unavailable: {folder}")
-    if session["provider"] == "claude":
-        argv = ["claude", *endpoint.args]
+    spec = Launch(endpoint.args.copy(), session["cwd"], env)
+    adapter = ADAPTERS[session["provider"]]
+    spec.argv = adapter.command(
+        {**session, "backend": backend}, spec, server, hint, effort, schema_path, prompt
+    )
+    return spec
+
+
+def claude_command(session, spec, server, hint, effort):
+    backend = session["backend"]
+    instructions = session.get("instructions")
+    directories = session.get("add_dirs", [])
+    argv = ["claude", *spec.argv]
+    if backend == "exec":
+        argv.append("-p")
+    if backend == "protocol":
+        argv.extend(["--input-format", "stream-json"])
+    if backend != "pty":
+        argv.extend(["--verbose", "--output-format", "stream-json"])
+    argv.extend(
+        [
+            "--mcp-config",
+            json.dumps({"mcpServers": {"agp": server}}),
+            "--append-system-prompt",
+            hint + ("\n\n" + instructions if instructions else ""),
+            "--allowedTools",
+            "mcp__agp__*",
+        ]
+    )
+    if session["native_id"]:
+        argv.extend(["--resume", session["native_id"]])
+    if session["model"]:
+        argv.extend(["--model", session["model"]])
+    if effort:
+        argv.extend(["--effort", effort])
+    if directories:
+        argv.extend(["--add-dir", *directories])
+    if schema := session.get("output_schema"):
+        argv.extend(["--json-schema", json.dumps(schema, ensure_ascii=False)])
+    return argv
+
+
+def codex_command(session, spec, server, effort, schema_path):
+    backend = session["backend"]
+    instructions = session.get("instructions")
+    directories = session.get("add_dirs", [])
+    # Only the injected, descendant-scoped server may run without prompting.
+    # With approvalPolicy=never Codex rejects MCP calls that need a prompt.
+    server["default_tools_approval_mode"] = "approve"
+    # CLI overrides take TOML values. Strings and arrays of strings are JSON-compatible.
+    config = (
+        "mcp_servers.agp={"
+        + ",".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in server.items())
+        + "}"
+    )
+    if backend == "protocol":
+        argv = ["codex", "app-server", "-c", config, *spec.argv]
+    else:
+        argv = ["codex", "-c", config, *spec.argv]
+        if instructions:
+            argv.extend(
+                ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
+            )
+        if effort:
+            argv.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
         if backend == "exec":
-            argv.append("-p")
-        if backend == "protocol":
-            argv.extend(["--input-format", "stream-json"])
-        if backend != "pty":
-            argv.extend(["--verbose", "--output-format", "stream-json"])
-        argv.extend(
-            [
-                "--mcp-config",
-                json.dumps({"mcpServers": {"agp": server}}),
-                "--append-system-prompt",
-                hint + ("\n\n" + instructions if instructions else ""),
-                "--allowedTools",
-                "mcp__agp__*",
-            ]
-        )
-        if session["native_id"]:
-            argv.extend(["--resume", session["native_id"]])
+            argv.extend(["-a", "never", "exec", "--json", "--sandbox", "workspace-write"])
+        else:
+            # The TUI must own its local session rather than joining a shared daemon.
+            argv.append("--no-daemon")
         if session["model"]:
             argv.extend(["--model", session["model"]])
-        if effort:
-            argv.extend(["--effort", effort])
-        if directories:
-            argv.extend(["--add-dir", *directories])
-        if schema := session.get("output_schema"):
-            argv.extend(["--json-schema", json.dumps(schema, ensure_ascii=False)])
-    else:
-        # Only the injected, descendant-scoped server may run without prompting.
-        # With approvalPolicy=never Codex rejects MCP calls that need a prompt.
-        server["default_tools_approval_mode"] = "approve"
-        # CLI overrides take TOML values. Strings and arrays of strings are JSON-compatible.
-        config = (
-            "mcp_servers.agp={"
-            + ",".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in server.items())
-            + "}"
-        )
-        if backend == "protocol":
-            argv = ["codex", "app-server", "-c", config, *endpoint.args]
-        else:
-            argv = ["codex", "-c", config, *endpoint.args]
-            if instructions:
-                argv.extend(
-                    ["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)]
-                )
-            if effort:
-                argv.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
-            if backend == "exec":
-                argv.extend(["-a", "never", "exec", "--json", "--sandbox", "workspace-write"])
-            else:
-                # The TUI must own its local session rather than joining a shared daemon.
-                argv.append("--no-daemon")
-            if session["model"]:
-                argv.extend(["--model", session["model"]])
-            for directory in directories:
-                argv.extend(["--add-dir", directory])
-            if schema_path:
-                argv.extend(["--output-schema", str(schema_path)])
-            if session["native_id"]:
-                argv.extend(["resume", session["native_id"]])
-            if backend == "exec":
-                argv.append("-")
-    return Launch(argv, session["cwd"], env)
+        for directory in directories:
+            argv.extend(["--add-dir", directory])
+        if schema_path:
+            argv.extend(["--output-schema", str(schema_path)])
+        if session["native_id"]:
+            argv.extend(["resume", session["native_id"]])
+        if backend == "exec":
+            argv.append("-")
+    return argv
 
 
 async def terminate(proc):
@@ -145,9 +163,11 @@ async def reap(proc):
         raise
 
 
-async def collect_stderr(stream, tail):
+async def collect_stderr(stream, tail, observe=None):
     while chunk := await stream.read(4096):
         tail.extend(chunk)
+        if observe:
+            observe(tail)
         del tail[:-2048]
 
 
@@ -546,6 +566,9 @@ class Worker:
         self.terminal = None
         self.effort = None
         self.schema_dir = None
+        self.workspace = None
+        self.totals = {}
+        self.permission_denied = False
 
     def reusable(self, session, endpoint):
         if self.pid is None or endpoint != self.endpoint:
@@ -560,9 +583,9 @@ class Worker:
         # again. Guessing a level from model/list can change the model's behavior.
         if self.codex and self.codex.overridden and self.codex.default_effort is None:
             return "turn_effort" in session
-        # Claude takes effort at launch. Resume the same conversation in a
+        # Claude and Antigravity take effort at launch. Resume in a
         # fresh process when a turn override changes, or returns to the default.
-        return session["provider"] != "claude" or self.effort == session.get(
+        return not ADAPTERS[session["provider"]].launch_effort or self.effort == session.get(
             "turn_effort", session.get("effort")
         )
 
@@ -590,7 +613,8 @@ class Worker:
                 self.schema_dir = tempfile.TemporaryDirectory(dir=home(), prefix="schema-")
                 schema_path = Path(self.schema_dir.name) / "schema.json"
                 schema_path.write_text(json.dumps(schema), encoding="utf-8")
-        spec = launch(session, schema_path=schema_path, endpoint=self.endpoint)
+        spec = launch(session, schema_path=schema_path, endpoint=self.endpoint, prompt=prompt)
+        self.workspace = spec.workspace
         if session["backend"] == "pty":
             from .terminal import Terminal
 
@@ -607,30 +631,25 @@ class Worker:
             stderr=asyncio.subprocess.PIPE,
             limit=MAX_FRAME,
         )
-        self.stderr = asyncio.create_task(collect_stderr(self.proc.stderr, self.tail))
+        adapter = ADAPTERS[session["provider"]]
+        self.stderr = asyncio.create_task(
+            collect_stderr(
+                self.proc.stderr, self.tail, lambda data: adapter.observe_stderr(self, data)
+            )
+        )
         if session["provider"] == "codex" and session["backend"] == "protocol":
             self.codex = Codex(self.proc)
 
     async def run(self, session, prompt, emit):
         first = self.proc is None
         self.tail.clear()
+        self.permission_denied = False
         if first:
             await self.start(session, prompt)
         try:
             if self.terminal:
                 return await self.terminal.turn(self.proc, prompt, emit, first=first)
-            if self.codex:
-                return await self.codex.run(session, prompt, emit)
-            if session["provider"] == "claude":
-                return await claude(
-                    self.proc,
-                    prompt,
-                    emit,
-                    session["backend"] == "protocol",
-                    structured=bool(session.get("output_schema")),
-                    compact=session.get("operation") == "compact",
-                )
-            return await codex_exec(self.proc, prompt, emit)
+            return await ADAPTERS[session["provider"]].turn(self, session, prompt, emit)
         except (PortError, BrokenPipeError, ConnectionResetError) as e:
             if self.tail and self.proc.stdout and self.proc.stdout.at_eof():
                 raise PortError(f"{e}: {self.tail.decode(errors='replace').strip()}") from e
@@ -642,11 +661,12 @@ class Worker:
             self.schema_dir.cleanup()
         if self.terminal:
             self.terminal.close()
-        if not self.proc:
-            return
         try:
-            await reap(self.proc)
+            if self.proc:
+                await reap(self.proc)
         finally:
+            if self.workspace:
+                self.workspace.cleanup()
             if self.stderr:
                 self.stderr.cancel()
                 await asyncio.gather(self.stderr, return_exceptions=True)

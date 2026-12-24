@@ -19,7 +19,7 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | `attach`, `inspect --follow` | One JSON event per line. |
 | `diff` | String with short Git status and tracked diff against HEAD. Truncated after 250,000 characters. |
 | `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume`, `steer`, `session_options` and `effort_levels` arrays, and a `turn_effort` boolean. Levels describe the adapter. Model support varies. |
-| `providers --check` | Adds `auth_mode` (`login`, `api_key`, `unknown`), `endpoint` (host or null), `version` (string or null), `authenticated` (true, false for signed out, null for unknown or inapplicable), `ready` (boolean) and `reason` (null when ready, else `missing_cli`, `missing_api_key`, `invalid_endpoint`, `signed_out`, `auth_unknown`, `version_unknown` or `timeout`). Exit 0 means the report succeeded. Key presence can give `ready=true` with `authenticated=null`. No inference is attempted. Echo is always ready. |
+| `providers --check` | Adds `auth_mode` (`login`, `api_key`, `adc`, `unknown`), `endpoint` (host or null), `version` (string or null), `authenticated` (true, false for signed out, null for unknown or inapplicable), `ready` (boolean) and `reason` (null when ready, else `missing_cli`, `missing_api_key`, `invalid_endpoint`, `signed_out`, `auth_unknown`, `version_unknown` or `timeout`). Exit 0 means the report succeeded. Key presence can give `ready=true` with `authenticated=null`. No inference is attempted. Echo is always ready. |
 | `status`, `start` | Object with `client_version`, `daemon_version` (`legacy` through 0.3.1), boolean `upgrade_pending`, daemon `pid`, active turn count `running`, resident process count `processes` if available, `home`, `max_depth`, `max_children`, `max_jobs`. |
 | `prime` | Object with `topic` (null for the guide), `topics` and Markdown `text`. With `--path` only `path` is returned. |
 
@@ -46,6 +46,8 @@ The stable `id` survives closing. A name can be reused. `turn` starts at 0 befor
 
 `show` includes configured `effort`, `instructions`, `output_schema`, `max_runtime`, `max_children` and `add_dirs` at the top level. These settings are omitted from `ls`. A turn's `effort` is the requested override or session default, null for provider choice. For completed schema turns, `output` contains the validated object and `answer` its JSON text. Python `Session.wait` returns the text and `Client.wait` returns the record.
 
+Antigravity turns expose per-turn `usage` when available. `usage` events also carry provider `cumulative` totals. `tool_output` records completion metadata and omits tool payloads.
+
 Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wait can also return `running`, with null answer, error and finish time. Repeat on the same pair. The managed journal's `completed` event may have empty text. Use `wait` to retrieve the answer.
 
 ```json
@@ -58,7 +60,7 @@ Event kinds include `created`, `adopted`, `prompt`, `native`, `effort_default` (
 
 `context` returns `session`, `used_tokens`, `window_tokens`, `remaining_tokens`, `used_percent`, `estimated`, `observed_at` (Unix seconds), `source` and an optional managed `turn`. Missing counts are null. Managed records and overview rows can include this reading under `context` without the session ID. Check whether it predates the latest turn.
 
-`codex_usage` uses the latest request. `claude_usage` includes cached input and output from the main assistant response, with the model's full window when known. `claude_context` uses a structured /context report and its effective window. `compaction` uses the post-compaction count when available. The provider can compact before the full window fills. These values do not measure total spend.
+`agy_usage` estimates occupancy from the latest model step with an unknown window. `codex_usage` uses the latest request. `claude_usage` includes cached input and output from the main assistant response, with the model's full window when known. `claude_context` uses a structured /context report and its effective window. `compaction` uses the post-compaction count when available. The provider can compact before the full window fills. These values do not measure total spend.
 
 Backend capabilities include `context`, `compact` and `compact_instructions`. A confirmed summary emits a `compacted` event. A successful manual compaction turn has `operation="compact"` and a plain-text answer even on sessions configured for structured output.
 
@@ -67,7 +69,7 @@ Backend capabilities include `context`, `compact` and `compact_instructions`. A 
 `overview` returns `total`, `counts` by state, `attention` (count), `sessions` and `next_offset` (null on the final page). Counts cover all matches after filtering. Each row gives `id`, `provider`, `source`, underlying `status`, summary `state`, `basis` and `updated`. Check optional `name`, `parent`, `cwd`, `turn`, `prompt`, `latest` (kind and text), `report` (state, summary and at), `denied` and `attention` (reason). A row marked `truncated` needs a larger byte budget for detail.
 
 - Managed `basis=turn` uses the latest turn. `completed` means the turn returned successfully. `basis=report` means the worker reported `blocked` or `needs-input`, or reported `done` and the turn succeeded. Check `status` before sending. Failures and interruptions take priority. Permission denials are also flagged for review. A new turn clears the displayed report. Idle and closed sessions use `basis=session`.
-- Native `basis=provider` uses Claude's `provider_state`. `basis=transcript` uses a recorded Codex `signal` such as `task_complete`. `basis=registration` gives no turn outcome. `history=tail` means only the last 256 KiB were checked. `history=unavailable` means no readable file. A missing preview does not imply inactivity. Use `inspect` for context.
+- Native `basis=provider` uses Claude's or Antigravity's `provider_state`. `basis=transcript` uses a recorded Codex `signal` such as `task_complete`. `basis=registration` gives no turn outcome. `history=tail` means only the last 256 KiB were checked. `history=unavailable` means no readable file. A missing preview does not imply inactivity. Use `inspect` for context.
 - `report` returns `id`, `turn` and `state`. Journal events of kind `report` carry the state and summary as JSON in `text`. Retrieve the actual managed result with `wait` using the pinned ID and turn.
 
 ## Search results
@@ -80,7 +82,7 @@ Backend capabilities include `context`, `compact` and `compact_instructions`. A 
 ## Native records
 
 - `discover` returns an array. Each record has `id` (provider-prefixed), `native_id`, `provider`, `status` (`open`, `unverified`, `saved`), `provider_state`, `kind`, `cwd`, `updated`, `has_history` and `adoptable`. Some metadata may be unavailable.
-- `inspect` returns `session` (native record), `events` (each with `seq`, `at`, `kind`, `text`) and `cursor`. Pass the page's `cursor` to `--after` even if events were filtered out. Native cursors are byte offsets. In follow mode each event's `seq` is a byte offset.
+- `inspect` returns `session` (native record), `events` (each with `seq`, `at`, `kind`, `text`) and `cursor`. Pass the page's `cursor` to `--after` even if events were filtered out. Antigravity uses step cursors. Codex and Claude use byte offsets. In follow mode each event's `seq` is its cursor.
 - Sending to a saved native ID returns the managed session with its new `id`, original `native_id` and managed `turn`. With `--wait` it returns the turn record. Use the managed ID for `wait`, `logs` and `interrupt`.
 - Live Codex `send` and `interrupt` return `id`, `action` (`started`, `steered` or `interrupted`) and `turn_id`. Pass the ID to `wait` with `--turn-id`.
 - External `wait` returns `session`, null `turn`, optional native `turn_id`, `status`, `answer` and `error`. Terminal results include `evidence` (such as `task_complete`, `turn_aborted`, `end_turn` or `busy_to_idle`) and `attribution` (`turn_id` for an identified turn, `observed` for transcript observation or `inferred` for a Claude post). Live `send --wait` also retains the transport acknowledgement.

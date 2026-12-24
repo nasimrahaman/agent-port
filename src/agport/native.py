@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .adapters import ADAPTERS
 from .common import PortError
 
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
@@ -15,6 +16,8 @@ MAX_LINE = 4 * 1024 * 1024
 
 
 def provider_home(provider):
+    if provider == "agy":
+        return Path.home() / ".gemini" / "antigravity-cli"
     var, default = {
         "claude": ("CLAUDE_CONFIG_DIR", "~/.claude"),
         "codex": ("CODEX_HOME", "~/.codex"),
@@ -179,11 +182,16 @@ def codex_live(root):
 
 def scan(provider=None, *, saved=False, prefix="", ids=None):
     """Merge native registrations with saved transcripts, keyed by provider and UUID."""
-    if provider not in (None, "claude", "codex"):
-        raise PortError("Expected claude or codex")
+    if provider is not None and provider not in ADAPTERS:
+        raise PortError(f"Expected a native provider from {', '.join(ADAPTERS)}")
     result = []
-    for name in [provider] if provider else ["claude", "codex"]:
+    for name in [provider] if provider else ADAPTERS:
         root = provider_home(name)
+        if name == "agy":
+            from . import agy_native
+
+            result.extend(agy_native.scan(root, saved, prefix, ids))
+            continue
         live = claude_live(root) if name == "claude" else codex_live(root)
         rows = {}
         for row in live:
@@ -313,7 +321,11 @@ def inspect(item, *, after=None, limit=30):
     if type(limit) is not int or not 1 <= limit <= 500:
         raise PortError("Expected limit from 1 to 500")
     if after is not None and (type(after) is not int or after < 0):
-        raise PortError("Expected a nonnegative byte cursor")
+        raise PortError("Expected a nonnegative transcript cursor")
+    if item.provider == "agy":
+        from . import agy_native
+
+        return agy_native.inspect(item, after, limit)
     events = []
     cursor = after or 0
     if item.path:

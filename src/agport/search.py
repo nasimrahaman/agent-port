@@ -69,6 +69,26 @@ def journal_hit(db, row, pattern, since):
 
 
 def transcript_hits(item, pattern, token, since):
+    if item.provider == "agy":
+        from .agy_native import events
+
+        try:
+            for event in events(item):
+                if event["kind"] == "tool" or event["at"] < since:
+                    continue
+                if match := pattern.search(event["text"]):
+                    yield {
+                        "source": "native",
+                        "ref": item.ref,
+                        "turn": None,
+                        "after": event["seq"] - 1,
+                        "kind": event["kind"],
+                        "at": event["at"],
+                        "snippet": snippet(event["text"], match),
+                    }
+        except PortError:
+            return
+        return
     candidate = candidates(item.provider, token)
     try:
         with item.path.open("rb") as stream:

@@ -4,11 +4,12 @@ import shutil
 import stat
 from pathlib import Path
 
+from .adapters import ADAPTERS
 from .common import PortError
 from .native import provider_home
 from .prime import SKILL_DIR
 
-SKILL_PROVIDERS = ("codex", "claude")
+SKILL_PROVIDERS = tuple(ADAPTERS)
 
 
 def inspect_link(path):
@@ -33,12 +34,16 @@ def manage(action, provider=None):
         raise PortError(f"Bundled skill missing at {SKILL_DIR}. Reinstall agport.")
     rows = {}
     for name in names:
-        detected = shutil.which(name) is not None
+        detected = shutil.which(ADAPTERS[name].binary) is not None
         if action == "install" and not provider and not detected:
             continue
         row = rows[name] = {"detected": detected, "changed": False}
         try:
-            root = Path.home() / ".agents" if name == "codex" else provider_home("claude")
+            root = {
+                "codex": Path.home() / ".agents",
+                "claude": provider_home("claude"),
+                "agy": Path.home() / ".gemini" / "config",
+            }[name]
             path = root / "skills" / "agent-port"
             row["path"] = str(path)
             status, target = inspect_link(path)
@@ -62,6 +67,6 @@ def manage(action, provider=None):
             row.update(status="error", error=str(exc))
     if not rows:
         raise PortError(
-            "No codex or claude CLI on PATH. Use agp skill install codex or agp skill install claude."
+            "No supported CLI on PATH. Use agp skill install codex, agp skill install claude or agp skill install agy."
         )
     return {"action": action, "source": str(SKILL_DIR), "providers": rows}
