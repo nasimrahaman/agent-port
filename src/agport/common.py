@@ -49,6 +49,7 @@ def session_options(provider, backend):
                 "instructions",
                 "skills",
                 "skill_mode",
+                "mcp",
                 "add_dirs",
                 "endpoint",
                 "base_url",

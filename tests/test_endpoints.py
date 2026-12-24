@@ -8,8 +8,9 @@ import time
 from test_port import PortTestCase, cli
 
 from agport import Client, PortError, Session, TurnError, readiness
+from agport.config import tomllib
 from agport.dashboard import page, snapshot
-from agport.endpoints import Endpoints, tomllib
+from agport.endpoints import Endpoints
 from agport.mcp import catalog, invoke
 
 KEY = "synthetic-gateway-credential-923x"

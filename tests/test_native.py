@@ -95,6 +95,23 @@ class NativeCase(unittest.TestCase):
 
 
 class NativeSessions(NativeCase):
+    def test_adopt_with_named_mcp_servers(self):
+        cli("mcp", "add", "db", "--", "server")
+        ref = f"claude:{CLAUDE}"
+        with self.assertRaisesRegex(PortError, "Unknown MCP"):
+            Session.adopt(ref, mcp=["unknown"])
+        self.assertEqual(self.client.list(), [])
+        row = json.loads(cli("adopt", ref, "--mcp", "db", "--json"))
+        self.assertEqual(row["mcp"], ["db"])
+        self.assertEqual(Session.adopt(ref, mcp=["db"]).id, row["id"])
+        self.assertEqual(Session.adopt(ref).info()["mcp"], ["db"])
+        with self.assertRaisesRegex(PortError, "different MCP"):
+            self.client.adopt(ref, mcp=[])
+        other = invoke(
+            self.client, "adopt", {"session": f"codex:{CODEX}", "mcp": ["db"]}, native=True
+        )
+        self.assertEqual(other["mcp"], ["db"])
+
     def test_adopt_with_session_skills(self):
         skill = self.root / "review"
         skill.mkdir()

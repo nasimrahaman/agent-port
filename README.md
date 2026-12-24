@@ -152,8 +152,9 @@ estimate uses the last model call and leaves the window size unknown.
 Antigravity's saved-conversation maintenance command operates on storage.
 Manual context compaction remains unavailable for `agy`.
 
-The following operator options apply to `agy`. Children inherit the parent's
-Antigravity permissions and extra MCP configuration.
+The following operator options apply to `agy`. Antigravity children inherit
+these permissions and the raw `--mcp-config` file. [Named MCP servers](#assign-mcp-servers)
+require an explicit grant to each child.
 
 | CLI | Python and standalone MCP | Effect |
 | --- | --- | --- |
@@ -196,6 +197,7 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | `--instructions TEXT` | Append standing guidance to Codex developer instructions, Claude's system prompt or Antigravity workspace rules. The user's prompt stays separate. |
 | `--skill DIR` | Assign a [session skill](#assign-skills-to-one-session) by directory or `SKILL.md` path. Repeat for more skills. |
 | `--skill-mode native` | Use provider discovery (default). Choose `mcp` for AGP's text reader. |
+| `--mcp NAME` | Assign a [registered MCP server](#assign-mcp-servers) on `new` or `adopt`. Repeat to select more. |
 | `--output-schema FILE` | Require each `exec` or `protocol` answer to match a JSON object schema. AGP reads the file once and stores its contents. |
 | `--max-runtime SECONDS` | Interrupt each turn at its wall-clock limit, including provider startup. A waiter's `--timeout` only stops waiting. |
 | `--max-children N` | Cap open direct AGP children. Use 0 to disable AGP delegation. Close finished children to free slots. |
@@ -294,6 +296,84 @@ catalog using `spawn`, injected MCP `new(provider="agy", skills=["testing"])`
 or `agp new agy --skill testing` inside the parent. Operator MCP `new` and
 `adopt` take paths just like the CLI. For a permanent link to AGP's own
 operating guide, see [`agp skill install`](#give-an-agent-the-operating-guide).
+
+### Assign MCP servers
+
+`postgres` in `--mcp postgres` is an alias you define for this port. Register a
+trusted executable or a Streamable HTTP endpoint once, then select it on
+Codex, Claude Code or Antigravity sessions. For example, given an installed
+server at `/opt/tools/postgres-mcp` that reads `DATABASE_URI`, and a remote
+server that accepts bearer tokens, run the following with your own paths and URL.
+
+```sh
+agp mcp add postgres --env DATABASE_URI=POSTGRES_URI -- /opt/tools/postgres-mcp
+agp mcp add docs --url https://docs.example.org/mcp --bearer-token-env DOCS_TOKEN
+agp mcp ls --json
+agp new codex --mcp postgres --mcp docs -n analyst
+agp new claude --mcp docs
+agp adopt agy:ID --mcp postgres
+```
+
+`add` and `ls` work offline. AGP saves definitions in the private
+`$AGP_HOME/config.toml` (default `~/.agent-port/config.toml`, mode 0600).
+It performs no package lookup or download. The provider launches the stdio
+command when it connects. Put all server arguments after `--`. A launcher
+such as `uvx` or `npx` may fetch code at that point. Use a trusted, pinned
+version and a least-privilege account such as a read-only database role.
+
+You can also edit the same file directly alongside `[providers...]` tables.
+
+```toml
+[mcp.postgres]
+command = "/opt/tools/postgres-mcp"
+args = []
+env = { DATABASE_URI = "${POSTGRES_URI}" }
+
+[mcp.docs]
+url = "https://docs.example.org/mcp"
+bearer_token_env = "DOCS_TOKEN"
+```
+
+- `--env KEY` forwards that variable. `--env KEY=SOURCE_VAR` renames it.
+  Supply variable names only. Export their values **before the daemon
+  starts**. Keep secrets out of commands, arguments and URLs. Use HTTPS
+  beyond loopback. URLs cannot contain credentials, query strings or fragments.
+- **Unattended calls need permission.** Provider defaults can block a call
+  that requires confirmation. If you trust every tool on a server, register
+  it with `agp mcp add docs --approve-tools --url https://docs.example.org/mcp`
+  or set `approve_tools = true` in its table. This grants approval to every
+  session assigned that alias. Provider restrictions still apply.
+- `agp show ID --json` records the selected names in `mcp`. AGP reloads
+  definitions before each turn and replaces a resident worker if the
+  selection's configuration changed. `agp mcp remove NAME` unregisters an
+  alias. It leaves current turns alone. Future turns that need the alias
+  fail until restored. Reusing the name changes what existing sessions get.
+- Choose unique names, avoiding `agp`, `__` and names already configured
+  in your providers. AGP adds servers through [Codex](https://developers.openai.com/codex/mcp/),
+  [Claude Code](https://code.claude.com/docs/en/mcp) and
+  [Antigravity](https://antigravity.google/docs/mcp/) session configuration.
+  Providers may also load their own servers. AGP rejects duplicate names
+  across `--mcp` and Antigravity's `--mcp-config`. Use `protocol` if its first
+  turn needs MCP.
+- Resolved values can appear in private temporary worker files, MCP server
+  environments and native tool output. Codex bearer tokens use its
+  `http_headers_helper` option (tested on 0.180.0) to keep them out of
+  shell snapshots. AGP removes its temporary files on
+  worker cleanup and redacts exact secret values in journaled provider
+  messages and errors. Use a trusted OS account and workspace.
+
+```python
+from agport import Session
+
+lead = Session.create("codex", mcp=["postgres", "docs"])
+child = lead.spawn("claude", mcp=["docs"], prompt="Look up the migration guide.")
+```
+
+Children get no named servers by default. Grant a subset with `spawn`,
+injected MCP `new(provider="agy", mcp=["docs"])` or `agp new agy --mcp docs`
+inside the parent. Standalone `agp mcp` still serves AGP tools over stdio.
+Its operator can call `list_mcp()` and pass `mcp` to `new` or, with
+`--native`, `adopt`. Only the operator CLI can edit the registry.
 
 ### API gateways and keys
 
@@ -913,7 +993,8 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | --- | --- |
 | `prime` | Read the agent guide as Markdown. Pass a `topic` for one reference. |
 | `providers` | Inspect backends, defaults and CLI installation. Set `check=true` to check versions and login or key presence. |
-| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `skills`, `output_schema` (object), `max_runtime`, `max_children`, `add_dirs`, `endpoint` and `allow_endpoints`. Standalone clients can pass `skill_mode`, an absolute `cwd`, `base_url`, `api_key_env` or `api_key_file`. |
+| `list_mcp` | List alias names, transports and approvals. Operator only. |
+| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `skills`, `mcp`, `output_schema` (object), `max_runtime`, `max_children`, `add_dirs`, `endpoint` and `allow_endpoints`. Standalone clients can pass `skill_mode`, an absolute `cwd`, `base_url`, `api_key_env` or `api_key_file`. |
 | `read_skill` | Read an assigned `SKILL.md` by `name` or a supporting file by relative `path`. Available only for workers with `skill_mode="mcp"`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
 | `overview` | Get a bounded page of session summaries. Set `attention` to focus on potential problems. |
@@ -1021,12 +1102,12 @@ CLI / Python / MCP  ── private FIFO ──▶  local daemon  ──▶  SQLi
   over stdio. The adapter starts or resumes a thread, sends the turn and
   journals completed items. It asks for workspace-write with approval policy
   `never`. The process-local [MCP configuration](https://developers.openai.com/codex/config-reference)
-  sets `default_tools_approval_mode = "approve"` only on the injected `agp`
-  server. This lets Codex delegate without a prompt. Interactive escalation
+  sets `default_tools_approval_mode = "approve"` on the injected `agp`
+  server and named servers with explicit tool approval. Interactive escalation
   requests are declined. User configuration files are left untouched.
 - **Claude exec and protocol** use [programmatic mode](https://code.claude.com/docs/en/headless)
   with structured output and `--resume`. Agent-port allows the injected
-  `mcp__agp__*` tools. Other actions follow Claude's headless permissions.
+  `mcp__agp__*` tools and explicitly approved server tools. Other actions follow Claude's headless permissions.
   Check `agp logs` for tool denials.
 - **Persistence** records the provider's session ID, prompts, messages, tool
   names and outcomes locally. Native transcript storage is still required for

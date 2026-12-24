@@ -11,6 +11,7 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | Operation | JSON result |
 | --- | --- |
 | `new`, `send` without `--wait` and `show`, `adopt`, `interrupt`, `close` | Session object. Save `id` and `turn` on dispatch. |
+| `mcp ls`, standalone MCP `list_mcp` | Array of `name`, `transport` (`stdio` or `http`) and `approve_tools` (boolean) records. `mcp add` and `mcp remove` return one record. Assigned alias names appear in `show` as `mcp`. |
 | `ls` | Array of managed sessions followed by native records for operators. Use `--managed` for managed records only. Add `--all` to include closed managed sessions. |
 | `wait`, `new --wait`, `send --wait`, `compact --wait` | Turn object. Save `session` and `turn`. |
 | `compact` | Session object. Wait for the returned turn with `operation="compact"`. |

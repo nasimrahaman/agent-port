@@ -45,6 +45,12 @@ def exercise(prompt):
 
 
 def answer(prompt, resumed):
+    if prompt == "echo-mcp" and provider == "claude":
+        config = Path(args[args.index("--mcp-config") + 1])
+        servers = json.loads(config.read_text())["mcpServers"]
+        return " ".join(
+            (servers["db"]["env"]["DATABASE_URI"], servers["remote"]["headers"]["Authorization"])
+        )
     if prompt == "echo-credentials":
         return "observed " + " ".join(
             os.getenv(k, "")
@@ -415,7 +421,10 @@ if __name__ == "__main__":
             }
         )
     if provider == "claude":
-        server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["agp"]
+        config = args[args.index("--mcp-config") + 1]
+        if not config.startswith("{"):
+            config = Path(config).read_text()
+        server = json.loads(config)["mcpServers"]["agp"]
         assert server["args"][-1] == os.environ["AGP_PARENT"]
         if "--plugin-dir" in args:
             root = Path(args[args.index("--plugin-dir") + 1])
