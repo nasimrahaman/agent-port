@@ -54,10 +54,11 @@ locally so you can test the whole path without signing in or spending tokens.
 From a source checkout, run `python examples/supervise.py` for an offline
 parent and two children.
 
-For real work, install the provider CLI on your PATH, authenticate through that
-CLI, and use a project you trust. If you changed your environment after starting
-the daemon, run `agp stop` before launching real work. Stopping interrupts all
-active turns.
+For real work, install the provider CLI on your PATH and use a project you trust.
+Sign in through the CLI or [configure an API gateway](#api-gateways-and-keys).
+Use a private key file for rotation while the daemon runs. Changes to exported
+environment variables require restarting the daemon. Wait for active turns to
+finish before running `agp stop`.
 
 ```sh
 agp new codex -n reviewer -C . -p "Read the diff. Which change is most likely to break callers?"
@@ -130,7 +131,7 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | `--max-children N` | Cap open direct AGP children. Use 0 to disable AGP delegation. Close finished children to free slots. |
 | `--add-dir DIR` | Request another workspace directory from the provider. Repeat for more directories. Relative paths resolve from the caller's directory. |
 
-Codex and Claude support all six options on `exec` and `protocol`. PTY
+Codex and Claude support these options on `exec` and `protocol`. PTY
 accepts effort at launch and has no schema support. Echo supports only
 the two limits. Children inherit both limits and may tighten them. Each
 child must explicitly request any extra directories from its parent's
@@ -158,6 +159,95 @@ effort after a one-turn override. With custom instructions, Codex `exec` and `pt
 short-lived local app server to read existing developer instructions
 before launching the provider.
 
+### API gateways and keys
+
+Apply a gateway to one managed session on any Claude or Codex backend.
+`MY_KEY` below is the **name** of a variable available when the daemon started.
+Keep credentials out of URLs, prompts, command arguments and session settings.
+
+```sh
+agp new claude --base-url https://gateway.example/anthropic --api-key-env MY_KEY -p "Review the diff"
+agp new codex --base-url https://gateway.example/v1 --api-key-file ~/.config/keys/codex --backend exec
+```
+
+Choose one key reference. Omit the URL to use the provider's standard API.
+Custom URLs require an explicit reference and accept HTTP(S) without user
+info, query strings or fragments. Use HTTPS beyond loopback. URLs are routing
+information and can appear in the journal and Codex process arguments.
+`agp show` displays only the host for a direct URL.
+
+For reusable profiles create `$AGP_HOME/config.toml` (default
+`~/.agent-port/config.toml`). The config and each key file must be regular
+files owned by you and private to your account (`chmod 600`). Use absolute
+paths in TOML. Each key file contains just the key, with an optional newline.
+
+```toml
+[providers.claude]
+default_endpoint = "team"
+
+[providers.claude.endpoints.team]
+base_url = "https://gateway.example/anthropic"
+api_key_env = "MY_KEY"
+# auth_token = true                 # use a bearer token
+# model = "your-gateway-model"
+# header_env = { X-Tenant = "TENANT_HEADER" }
+
+[providers.codex]
+default_endpoint = "reviews"
+
+[providers.codex.endpoints.reviews]
+base_url = "https://gateway.example/v1"
+api_key_file = "/home/me/.config/keys/codex"
+```
+
+Use `--endpoint NAME` to select a profile instead of the default. Direct key
+references replace the entire default profile. Without a selection or default,
+AGP uses the provider's native API key and base URL environment variables
+when set, otherwise the CLI login. A missing named profile or missing key
+fails the turn. Fix the configuration before sending another prompt.
+
+- Claude receives `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN` with
+  `auth_token = true`), `ANTHROPIC_BASE_URL` and optional `ANTHROPIC_MODEL`.
+  [Claude environment variables](https://code.claude.com/docs/en/env-vars)
+- Codex receives `OPENAI_API_KEY` and uses a per-process
+  [model provider](https://developers.openai.com/codex/config-reference/)
+  with `wire_api = "responses"`. Specify the API root including any `/v1`
+  prefix. The gateway must support the Responses API.
+- Optional `header_env` maps extra header names to daemon environment variable
+  names for either CLI. AGP supplies the values through the provider process
+  environment. Native provider config files stay untouched.
+
+AGP rereads profiles and key files before each turn and readiness check.
+Replace files atomically with private copies. Active turns finish with their
+original credentials. A changed endpoint or key causes an idle protocol or PTY
+worker to resume the same native conversation in a fresh process on the next
+turn. An environment reference always reads the daemon's startup environment.
+
+Same-provider children inherit the selection. Grant alternatives with
+`--allow-endpoint NAME` or `--allow-endpoint PROVIDER:NAME` (repeatable).
+A child must explicitly request a granted profile to use a different
+provider's configured default. A child can pass on a subset of its grants.
+Only operators can set direct URLs and key references.
+
+```sh
+agp new claude --endpoint team --allow-endpoint codex:reviews
+```
+
+```python
+from agport import Session
+
+lead = Session.create("claude", endpoint="team", allow_endpoints=["codex:reviews"])
+review = lead.spawn("codex", endpoint="reviews", prompt="Review the diff")
+print(review.wait())
+```
+
+Python `Client.create` and MCP `new` use `endpoint`, `allow_endpoints`, `base_url`,
+`api_key_env` and `api_key_file`. AGP stores references and redacts resolved
+keys and header values in provider messages and errors before journaling.
+Provider processes, their tools and same-account processes can still read
+their environment. Use trusted workspaces and keep unrelated secrets out
+of the daemon environment.
+
 ### Check provider readiness
 
 `agp providers` lists installed CLIs, default backends and capabilities without
@@ -169,16 +259,18 @@ Each entry in `backends` lists `session_options`, `effort_levels` and
 `turn_effort`. These describe AGP's adapter support. The selected CLI
 version and model determine which levels actually work.
 
-The daemon runs each installed CLI's `--version` and either `codex login status`
-or `claude auth status --json` in its own environment. The checks run in parallel
-with a five-second timeout per command. AGP returns only the parsed version and
-status fields. It never opens credential stores or sends a prompt.
+The daemon checks the default route for each provider. It runs `--version`
+and, for login-based setups, `codex login status` or `claude auth status --json`.
+Commands run in parallel with a five-second timeout. The checks send no prompts.
 
-- `ready` is true when the CLI reports a recognizable version and confirms login.
-  The built-in `echo` is always ready and has no CLI version or login.
-- `authenticated` is true for a confirmed login, false for an explicit sign-out,
-  and null when unknown or inapplicable. `version` is a string or null.
-- `reason` is null when ready, otherwise `missing_cli`, `signed_out`,
+- `auth_mode` is `login`, `api_key` or `unknown`. `endpoint` is the configured
+  host without port or path, or null when no host is configured.
+- `ready` requires a recognizable CLI version plus confirmed login or locally
+  available API credentials. Echo is always ready.
+- `authenticated` is true for confirmed login, false for explicit sign-out
+  and null for unverified API keys, unknown or inapplicable status.
+- `reason` is null when ready, otherwise `missing_cli`, `missing_api_key`
+  (including missing header references), `invalid_endpoint`, `signed_out`,
   `auth_unknown`, `version_unknown` or `timeout`.
 
 A successful report exits 0 even if a provider is unavailable. Check each
@@ -655,8 +747,8 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | MCP tool | Purpose |
 | --- | --- |
 | `prime` | Read the agent guide as Markdown. Pass a `topic` for one reference. |
-| `providers` | Inspect backends, defaults and CLI installation. Set `check=true` to check version and login. |
-| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `output_schema` (object), `max_runtime`, `max_children` and `add_dirs` (array). Standalone clients can pass an absolute `cwd`. |
+| `providers` | Inspect backends, defaults and CLI installation. Set `check=true` to check versions and login or key presence. |
+| `new` | Choose `provider` and optionally `backend`, `prompt`, `name`, `model`, `worktree`, `effort`, `instructions`, `output_schema` (object), `max_runtime`, `max_children`, `add_dirs`, `endpoint` and `allow_endpoints`. Standalone clients can pass an absolute `cwd`, `base_url`, `api_key_env` or `api_key_file`. |
 | `list`, `show` | Discover sessions and inspect state. Pass `session` as an ID or active name to `show`. |
 | `overview` | Get a bounded page of session summaries. Set `attention` to focus on potential problems. |
 | `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |

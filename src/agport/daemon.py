@@ -14,6 +14,7 @@ from pathlib import Path
 from . import __version__, claude_live, context, native, native_wait, providers, transport, upgrade
 from .common import LONG_POLL, PortError, capabilities, ensure_home, frame, select_backend
 from .control import control
+from .endpoints import Endpoints, host
 from .options import check_effort, validate_answer, validate_options
 from .overview import overview, report
 from .readiness import check_providers
@@ -21,7 +22,7 @@ from .search import search
 from .store import Store
 
 
-async def git(cwd, *args):
+async def git(cwd, *args, env):
     try:
         proc = await asyncio.create_subprocess_exec(
             "git",
@@ -31,7 +32,7 @@ async def git(cwd, *args):
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+            env=dict(env, GIT_TERMINAL_PROMPT="0"),
             start_new_session=True,
         )
     except OSError as e:
@@ -46,9 +47,9 @@ async def git(cwd, *args):
     return stdout.decode(errors="replace")
 
 
-async def diff(cwd):
-    status = await git(cwd, "status", "--short")
-    patch = await git(cwd, "diff", "--no-ext-diff", "--no-textconv", "HEAD")
+async def diff(cwd, env):
+    status = await git(cwd, "status", "--short", env=env)
+    patch = await git(cwd, "diff", "--no-ext-diff", "--no-textconv", "HEAD", env=env)
     data = status + patch
     return data[:250000] + ("\n[truncated]" if len(data) > 250000 else "")
 
@@ -84,6 +85,7 @@ class Port:
     def __init__(self, root, depth=3, children=8, jobs=16):
         self.root = root
         self.store = Store(root / "port.db")
+        self.endpoints = Endpoints(root, self.store.key_references())
         self.depth, self.children, self.jobs = depth, children, jobs
         self.tasks = {}
         self.workers = {}
@@ -103,6 +105,8 @@ class Port:
     def record(self, sid, number, kind, text):
         if not isinstance(text, str) or len(text) > 500000:
             raise PortError("Invalid or oversized provider output")
+        if worker := self.workers.get(sid):
+            text = worker.endpoint.redact(text)
         if kind == "native":
             previous = self.store.get(sid)["native_id"]
             if previous and previous != text:
@@ -140,7 +144,13 @@ class Port:
         if session["provider"] == "echo":
             emit("message", prompt)
             return prompt
-        if sid in self.workers and not self.workers[sid].reusable(session):
+        try:
+            endpoint = self.endpoints.for_session(session, lookup=self.store.get)
+            endpoint.require_key()
+        except PortError:
+            await self.release(sid)
+            raise
+        if sid in self.workers and not self.workers[sid].reusable(session, endpoint):
             await self.release(sid)
         worker = self.workers.pop(sid, None)
         if worker is None:
@@ -155,13 +165,14 @@ class Port:
             if len(self.workers) >= self.jobs:
                 idle = next(key for key in self.workers if key not in self.tasks)
                 await self.release(idle)
-            worker = providers.Worker()
+            worker = providers.Worker(endpoint)
         self.workers[sid] = worker
         keep = False
         try:
             answer = await worker.run(session, prompt, emit)
             if not isinstance(answer, str) or len(answer) > 500000:
                 raise PortError("Invalid or oversized provider answer")
+            answer = endpoint.redact(answer)
             if not compact and (schema := session.get("output_schema")):
                 await asyncio.to_thread(validate_answer, schema, answer)
             # PTYs have no usage events. Codex exec reports cumulative usage,
@@ -180,6 +191,8 @@ class Port:
                 )
             )
             return answer
+        except Exception as exc:  # noqa: BLE001 - even malformed responses may echo credentials
+            raise PortError(endpoint.redact(str(exc) or type(exc).__name__)) from None
         finally:
             if not keep:
                 await self.release(sid)
@@ -313,6 +326,8 @@ class Port:
         if options is not None and not isinstance(options, dict):
             raise PortError("Expected a session options object")
         options = await validate_options(provider, backend, parent, self.children, options or {})
+        if provider != "echo":
+            self.endpoints.validate(provider, options, parent)
         if parent:
             if cwd is not None:
                 raise PortError("Child sessions inherit the parent workspace")
@@ -344,7 +359,16 @@ class Port:
             # job slot before creating anything on disk.
             self.reserved += int(prompt is not None)
             try:
-                await git(cwd, "worktree", "add", "-b", branch, str(path), "HEAD")
+                await git(
+                    cwd,
+                    "worktree",
+                    "add",
+                    "-b",
+                    branch,
+                    str(path),
+                    "HEAD",
+                    env=self.endpoints.environment(),
+                )
             finally:
                 self.reserved -= int(prompt is not None)
             cwd = path
@@ -500,7 +524,7 @@ class Port:
                 return capabilities()
             # Share simultaneous probes, but never cache a previous login state.
             if self.provider_check is None or self.provider_check.done():
-                self.provider_check = asyncio.create_task(check_providers())
+                self.provider_check = asyncio.create_task(check_providers(self.endpoints))
             return await self.provider_check
         if (op == "context" and ":" in args["session"]) or op in (
             "discover",
@@ -593,7 +617,7 @@ class Port:
         if op in ("send", "send_with_effort"):
             return self.send(row, args["prompt"], effort=args.get("effort"))
         if op == "diff":
-            return await diff(row["cwd"])
+            return await diff(row["cwd"], self.endpoints.environment())
         if op == "wait":
             number = args.get("turn", row["turn"])
 
@@ -646,6 +670,8 @@ class Port:
             try:
                 req = json.loads((directory / "in").read_bytes())
                 result = await self.dispatch(**req)
+                if isinstance(result, dict) and "base_url" in result:
+                    result = {**result, "base_url": host(result["base_url"])}
                 response = frame({"result": result})
             except (PortError, ValueError, TypeError, KeyError, asyncio.TimeoutError) as e:
                 response = frame({"error": str(e) or "Invalid request"})

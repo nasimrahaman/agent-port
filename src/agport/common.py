@@ -35,7 +35,18 @@ def select_backend(provider, backend=None):
 def session_options(provider, backend):
     options = ["max_runtime", "max_children"]
     if provider in EFFORTS:
-        options.extend(["effort", "instructions", "add_dirs"])
+        options.extend(
+            [
+                "effort",
+                "instructions",
+                "add_dirs",
+                "endpoint",
+                "base_url",
+                "api_key_env",
+                "api_key_file",
+                "allow_endpoints",
+            ]
+        )
         if backend != "pty":
             options.append("output_schema")
     return options

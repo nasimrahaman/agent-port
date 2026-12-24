@@ -108,6 +108,11 @@ class Store:
             sql += " WHERE closed IS NULL"
         return [decode(row) for row in self.db.execute(sql + " ORDER BY created")]
 
+    def key_references(self):
+        for row in self.db.execute("SELECT settings FROM session_options"):
+            if name := json.loads(row[0]).get("api_key_env"):
+                yield name
+
     def log(self, sid, number, kind, text):
         self.db.execute(
             "INSERT INTO events(session,turn,at,kind,text) VALUES(?,?,?,?,?)",

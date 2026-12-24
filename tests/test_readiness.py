@@ -24,6 +24,8 @@ with (exe.parent / 'calls').open('a') as log:
     print(name, command, file=log)
 mode = (exe.parent / (name + '.mode')).read_text()
 if command == '--version':
+    if mode == 'key':
+        assert not any(name in os.environ for name in ('GATEWAY_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'))
     if mode == 'bad-version':
         print('private-value')
     else:
@@ -87,6 +89,8 @@ class Readiness(PortTestCase):
                 dict(
                     plain[provider],
                     version=version,
+                    auth_mode="login" if version else "unknown",
+                    endpoint=None,
                     authenticated=True if version else None,
                     ready=True,
                     reason=None,
@@ -113,6 +117,67 @@ class Readiness(PortTestCase):
         self.assertIn("signed out", cli("providers", "--check"))
         self.mode("claude", "on")
         self.assertTrue(self.client.providers(check=True)["claude"]["ready"])
+
+    def test_api_defaults_skip_login_and_reload_key_file(self):
+        self.home.mkdir(mode=0o700)
+        key = self.root / "key"
+        config = self.home / "config.toml"
+        os.environ["GATEWAY_KEY"] = "synthetic-credential"
+        for name in ("claude", "codex"):
+            self.mode(name, "key")
+        config.write_text(f"""
+[providers.claude]
+default_endpoint="team"
+[providers.claude.endpoints.team]
+api_key_env="GATEWAY_KEY"
+base_url="https://gateway.test:443/secret-route"
+[providers.codex]
+default_endpoint="team"
+[providers.codex.endpoints.team]
+api_key_file="{key}"
+base_url="https://example.test/secret-route"
+""")
+        config.chmod(0o600)
+        rows = json.loads(cli("providers", "--check", "--json"))
+        self.assertTrue(rows["claude"]["ready"])
+        self.assertEqual(rows["claude"]["endpoint"], "gateway.test")
+        self.assertEqual(rows["claude"]["auth_mode"], "api_key")
+        self.assertIsNone(rows["claude"]["authenticated"])
+        self.assertEqual(rows["codex"]["reason"], "missing_api_key")
+        self.assertFalse(rows["codex"]["ready"])
+        self.assertNotIn("secret-route", str(rows))
+        self.assertNotIn("synthetic-credential", str(rows))
+        key.write_text("synthetic-file-key\n")
+        key.chmod(0o600)
+        config.write_text(config.read_text().replace("GATEWAY_KEY", "MISSING_FIXTURE_KEY"))
+        rows = invoke(self.client, "providers", {"check": True})
+        self.assertTrue(rows["codex"]["ready"])
+        self.assertEqual(rows["claude"]["reason"], "missing_api_key")
+        self.assertIn("missing_api_key", cli("providers", "--check"))
+        self.assertFalse(
+            any("status" in line for line in (self.root / "calls").read_text().splitlines())
+        )
+        key.chmod(0o644)
+        self.assertEqual(self.client.providers(check=True)["codex"]["reason"], "invalid_endpoint")
+
+    def test_ambient_api_only(self):
+        os.environ.update(
+            OPENAI_API_KEY="demo-key",
+            OPENAI_BASE_URL="https://proxy.test/v1",
+            ANTHROPIC_API_KEY="other-key",
+            ANTHROPIC_BASE_URL="https://proxy.test/claude",
+        )
+        for name in ("claude", "codex"):
+            self.mode(name, "key")
+        rows = self.client.providers(check=True)
+        for name in ("claude", "codex"):
+            self.assertTrue(rows[name]["ready"])
+            self.assertEqual(
+                (rows[name]["endpoint"], rows[name]["auth_mode"]), ("proxy.test", "api_key")
+            )
+        self.assertCountEqual(
+            (self.root / "calls").read_text().splitlines(), ["claude --version", "codex --version"]
+        )
 
     def test_missing_and_failed_checks_are_independent(self):
         (self.root / "codex").rename(self.root / "absent")

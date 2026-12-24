@@ -43,13 +43,31 @@ def parser():
     command("providers", "list managed backends and capabilities").add_argument(
         "--check",
         action="store_true",
-        help="check CLI versions and sign-in without sending prompts",
+        help="check CLI versions and login or default API key presence without sending prompts",
     )
     new = command("new", "create a session and optionally start a turn")
     new.add_argument("provider", choices=PROVIDERS)
     new.add_argument("-n", "--name")
     new.add_argument("-C", "--cwd")
     new.add_argument("-m", "--model")
+    new.add_argument(
+        "--endpoint", metavar="NAME", help="named provider profile in AGP_HOME/config.toml"
+    )
+    new.add_argument(
+        "--base-url", metavar="URL", help="API base URL, requires an explicit key reference"
+    )
+    source = new.add_mutually_exclusive_group()
+    source.add_argument(
+        "--api-key-env", metavar="VAR", help="daemon environment variable holding the key"
+    )
+    source.add_argument("--api-key-file", metavar="PATH", help="private file containing the key")
+    new.add_argument(
+        "--allow-endpoint",
+        dest="allow_endpoints",
+        action="append",
+        metavar="[PROVIDER:]NAME",
+        help="grant children a named profile (repeatable)",
+    )
     new.add_argument("--effort", help="default reasoning effort, subject to model support")
     new.add_argument("--instructions", help="persistent instructions to append for this session")
     new.add_argument("--output-schema", metavar="FILE", help="JSON Schema file for every answer")
@@ -217,7 +235,9 @@ def provider_results(rows, check, as_json):
     if as_json:
         return output(rows, True)
     if check:
-        print(f"{'PROVIDER':10} {'VERSION':15} {'LOGIN':12} {'READY':10} {'DEFAULT':10} BACKENDS")
+        print(
+            f"{'PROVIDER':10} {'VERSION':15} {'AUTH':12} {'READY':16} {'DEFAULT':10} BACKENDS / ENDPOINT"
+        )
     for provider, info in rows.items():
         backends = ", ".join(info["backends"])
         if not check:
@@ -228,10 +248,13 @@ def provider_results(rows, check, as_json):
         login = {True: "signed in", False: "signed out", None: "unknown"}[info["authenticated"]]
         if provider == "echo":
             version, login = "built-in", "n/a"
-        ready = "yes" if info["ready"] else "no"
-        if info["reason"] == "timeout":
-            ready = "timeout"
-        print(f"{provider:10} {version:15} {login:12} {ready:10} {info['default']:10} {backends}")
+        if info.get("auth_mode") == "api_key":
+            login = "API key"
+        ready = "yes" if info["ready"] else info["reason"] or "no"
+        endpoint = " / " + info["endpoint"] if info.get("endpoint") else ""
+        print(
+            f"{provider:10} {version:15} {login:12} {ready:16} {info['default']:10} {backends}{endpoint}"
+        )
 
 
 def skill_results(result, as_json):
@@ -449,6 +472,11 @@ def execute(a):
                     max_runtime=a.max_runtime,
                     max_children=a.max_children,
                     add_dirs=a.add_dirs,
+                    endpoint=a.endpoint,
+                    base_url=a.base_url,
+                    api_key_env=a.api_key_env,
+                    api_key_file=a.api_key_file,
+                    allow_endpoints=a.allow_endpoints,
                     prompt=prompt,
                     worktree=a.worktree,
                     backend=a.backend,

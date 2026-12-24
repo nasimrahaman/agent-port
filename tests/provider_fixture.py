@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline provider doubles. Exercise the real pipes, PTYs, hooks and processes."""
 
+import hashlib
 import json
 import os
 import shlex
@@ -44,6 +45,17 @@ def exercise(prompt):
 
 
 def answer(prompt, resumed):
+    if prompt == "echo-credentials":
+        return "observed " + " ".join(
+            os.getenv(k, "")
+            for k in (
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "OPENAI_API_KEY",
+                "ANTHROPIC_CUSTOM_HEADERS",
+                "AGP_HEADER_0",
+            )
+        )
     if prompt == "structured":
         return '{"ok": true}'
     if prompt == "wrong-type":
@@ -137,6 +149,17 @@ def claude():
                 permission_denials=[{"tool_name": "Write"}],
             )
             return
+        if prompt == "echo-error":
+            emit(
+                type="result",
+                subtype="error",
+                is_error=True,
+                result=answer("echo-credentials", False),
+            )
+            return
+        if prompt == "echo-stderr":
+            print(answer("echo-credentials", False), file=sys.stderr, flush=True)
+            sys.exit(1)
         if prompt == "fail":
             emit(type="result", subtype="error", is_error=True, result="quota exceeded")
             return
@@ -184,7 +207,7 @@ def codex():
         if existing := os.environ.get("AGP_FIXTURE_WRITABLE_ROOT"):
             config["sandbox_workspace_write"] = {"writable_roots": [existing]}
         emit(id=start["id"], result={"config": config})
-        if len(args) == 2:
+        if "mcp_servers.agp" not in str(args):
             return
         start = read()
     trace(start=start)
@@ -329,10 +352,35 @@ if __name__ == "__main__":
     if "--output-schema" in args:
         schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
     trace(argv=args[1:], schema=schema)
+    if os.getenv("AGP_FIXTURE_ENDPOINTS"):
+        keys = (
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "MY_KEY",
+            "ALT_KEY",
+            "MY_HEADER",
+            "ANTHROPIC_CUSTOM_HEADERS",
+            "AGP_HEADER_0",
+        )
+        trace(
+            endpoint={
+                "values": {
+                    k: hashlib.sha256(os.environ[k].encode()).hexdigest()
+                    for k in keys
+                    if k in os.environ
+                },
+                "claude": os.getenv("ANTHROPIC_BASE_URL"),
+                "codex": os.getenv("OPENAI_BASE_URL"),
+                "model": os.getenv("ANTHROPIC_MODEL"),
+                "pid": os.getpid(),
+            }
+        )
     if provider == "claude":
         server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["agp"]
         assert server["args"][-1] == os.environ["AGP_PARENT"]
-    elif args[1:] != ["app-server"]:
+    elif "app-server" not in args or "mcp_servers.agp" in str(args):
         assert "mcp_servers.agp" in str(args) and "agport.mcp" in str(args)
     if resume in args:
         assert args[args.index(resume) + 1] == native

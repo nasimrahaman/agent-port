@@ -59,6 +59,15 @@ class PortTestCase(unittest.TestCase):
             },
         )
         env.start()
+        for key in (
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+        ):
+            os.environ.pop(key, None)
         self.addCleanup(env.stop)
         self.addCleanup(self.stop)
         self.client = Client()
