@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import tty
+from datetime import datetime, timezone
 from pathlib import Path
 
 args = sys.argv
@@ -70,6 +71,9 @@ def answer(prompt, resumed):
 
 
 def claude_mode():
+    if "--dangerously-skip-permissions" in args:
+        assert "--permission-mode" not in args
+        return "bypassPermissions"
     if "--permission-mode" in args:
         mode = args[args.index("--permission-mode") + 1]
         return os.environ.get("AGP_FIXTURE_CLAUDE_MODE", mode)
@@ -218,6 +222,35 @@ def claude():
         resumed = True
 
 
+def command_result(prompt, protocol=False):
+    item = {"type": "commandExecution" if protocol else "command_execution"}
+    if protocol and prompt == "masked-denial":
+        item.update(status="failed", exitCode=1, aggregatedOutput="Command denied by sandbox")
+        path = next(Path(os.environ["CODEX_HOME"]).rglob(f"rollout-*{native}.jsonl"))
+        with path.open("a") as out:
+            for kind, fields in [
+                ("function_call", {"name": "exec_command"}),
+                (
+                    "function_call_output",
+                    {"output": "Process exited with code 1\nOutput:\nSandbox(SeccompInstall)\n"},
+                ),
+            ]:
+                row = {
+                    "type": "response_item",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "payload": {"type": kind, "call_id": "test", **fields},
+                }
+                print(json.dumps(row), file=out)
+    if prompt in ("sandbox-failure", "ordinary-failure"):
+        output = "Permission denied"
+        if prompt == "sandbox-failure":
+            output = "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\nprivate-detail"
+        item["exitCode" if protocol else "exit_code"] = 1
+        item["aggregatedOutput" if protocol else "aggregated_output"] = output
+        item["status"] = "failed"
+    return item
+
+
 def codex_exec():
     assert "--json" in args and args[-1] == "-"
     prompt = sys.stdin.read()
@@ -226,7 +259,10 @@ def codex_exec():
     if prompt == "fail":
         emit(type="turn.failed", error={"message": "quota exceeded"})
         return
-    emit(type="item.completed", item={"type": "command_execution"})
+    if prompt == "sandbox-startup":
+        print("error running landlock: Sandbox(LandlockRestrict)\nprivate-detail", file=sys.stderr)
+        sys.exit(1)
+    emit(type="item.completed", item=command_result(prompt))
     emit(
         type="item.completed",
         item={"type": "agent_message", "text": answer(prompt, resume in args)},
@@ -320,6 +356,8 @@ def codex():
     assert (policy, reviewer, start["params"].get("sandbox")) in (
         (None, None, None),
         ("on-request", "auto_review", "workspace-write"),
+        ("never", None, "workspace-write"),
+        ("never", None, "danger-full-access"),
     )
     resumed = start["method"] == "thread/resume"
     if resumed:
@@ -335,7 +373,15 @@ def codex():
             "model": "fixture",
             "approvalPolicy": policy,
             "approvalsReviewer": os.environ.get("AGP_FIXTURE_REVIEWER", reviewer),
-            "sandbox": {"writableRoots": roots},
+            "sandbox": {
+                "type": os.environ.get(
+                    "AGP_FIXTURE_SANDBOX",
+                    "dangerFullAccess"
+                    if start["params"].get("sandbox") == "danger-full-access"
+                    else "workspaceWrite",
+                ),
+                "writableRoots": roots,
+            },
             "reasoningEffort": config.get("model_reasoning_effort"),
         },
     )
@@ -396,11 +442,12 @@ def codex():
             assert read()["method"] == "turn/interrupt"
             return
         exercise(prompt)
-        emit(id=33, method="item/commandExecution/requestApproval", params={})
-        assert read()["result"]["decision"] == "decline"
+        if policy != "never":
+            emit(id=33, method="item/commandExecution/requestApproval", params={})
+            assert read()["result"]["decision"] == "decline"
         params = {"threadId": native, "turnId": turn_id}
         for item in [
-            {"type": "commandExecution"},
+            command_result(prompt, protocol=True),
             {"type": "agentMessage", "text": answer(prompt, resumed)},
         ]:
             emit(method="item/completed", params={**params, "item": item})
@@ -437,7 +484,13 @@ def terminal():
         assert "--remote" in args
         command = json.loads(next(arg[7:] for arg in server_args if arg.startswith("notify=")))
     else:
-        hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
+        assert args.count("--settings") == 1
+        settings = json.loads(args[args.index("--settings") + 1])
+        if "--dangerously-skip-permissions" in args:
+            assert settings["skipDangerousModePermissionPrompt"] is True
+        else:
+            assert "skipDangerousModePermissionPrompt" not in settings
+        hooks = settings["hooks"]
     prompt = args[args.index("--") + 1]
     resumed = resume in args
     tty.setraw(0)
@@ -490,6 +543,7 @@ if __name__ == "__main__":
     if "--output-schema" in args:
         schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
     trace(argv=args[1:], schema=schema)
+    assert "AGP_ALLOW_BYPASS" not in os.environ
     if os.getenv("AGP_FIXTURE_ENDPOINTS"):
         keys = (
             "ANTHROPIC_API_KEY",
@@ -534,6 +588,11 @@ if __name__ == "__main__":
             if 'approvals_reviewer="auto_review"' in server_args:
                 assert 'approval_policy="on-request"' in server_args
                 assert 'sandbox_mode="workspace-write"' in server_args
+            elif 'approval_policy="never"' in server_args:
+                assert any(
+                    a in server_args
+                    for a in ('sandbox_mode="workspace-write"', 'sandbox_mode="danger-full-access"')
+                )
             else:
                 assert not any(
                     a.startswith(("approval_policy=", "approvals_reviewer=", "sandbox_mode="))

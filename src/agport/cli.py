@@ -195,7 +195,7 @@ def parser():
         p.add_argument("--backend", choices=BACKENDS, help="execution mode for this session")
         p.add_argument(
             "--permission-mode",
-            help="auto (automatic review, used when omitted) or default (provider settings). agy also supports workspace, accept-edits, plan and bypass",
+            help="auto (automatic review, used when omitted), default (provider settings), workspace or bypass (daemon opt-in). agy also supports accept-edits and plan",
         )
         p.add_argument(
             "--mcp",
@@ -654,11 +654,14 @@ def execute(a):
                         f"agp: steer {steer['seq']} {steer['delivery']}. Check logs before retrying.",
                         file=sys.stderr,
                     )
-        if not a.json and result.get("permission_mode") == "auto":
+        if not a.json and result.get("permission_mode"):
             if reason := result.get("permission_fallback"):
                 print(f"agp: {reason}", file=sys.stderr)
             elif result.get("effective_permission_mode") == "unknown":
-                print("agp: Could not verify auto permission mode.", file=sys.stderr)
+                print(
+                    f"agp: Could not verify {result['permission_mode']} permission mode.",
+                    file=sys.stderr,
+                )
         if a.json:
             output(result, True)
         elif result["status"] != "completed":

@@ -3,7 +3,6 @@
 import asyncio
 import json
 import math
-import os
 import re
 import tempfile
 from pathlib import Path
@@ -48,14 +47,6 @@ def servers(path, named=()):
     return config["mcpServers"]
 
 
-def check_bypass(options):
-    if (
-        options.get("permission_mode") == "bypass"
-        or options.get("tool_permission") == "always-proceed"
-    ) and os.getenv("AGP_ALLOW_BYPASS") != "1":
-        raise PortError("Antigravity bypass requires AGP_ALLOW_BYPASS=1 at daemon startup")
-
-
 def validate(options, parent):
     if options.get("tool_permission", "request-review") not in TOOL_PERMISSIONS:
         raise PortError("Invalid agy tool_permission")
@@ -79,13 +70,11 @@ def validate(options, parent):
                 raise PortError("Children inherit Antigravity permissions and MCP config")
             if key in parent:
                 options[key] = parent[key]
-    check_bypass(options)
     if "mcp_config" in options:
         servers(options["mcp_config"], options.get("mcp") or ())
 
 
 def command(session, spec, server, hint, effort, prompt):
-    check_bypass(session)
     argv = ["agy", "--no-server"]
     if session["backend"] != "pty":
         if not session_skills.native(session):
@@ -110,6 +99,10 @@ def command(session, spec, server, hint, effort, prompt):
     mode = session.get("permission_mode")
     if mode == "bypass":
         argv.append("--dangerously-skip-permissions")
+        if session["backend"] == "pty":
+            # The interactive CLI checks project trust before tool permissions.
+            # Limit this launch override to the selected working directory.
+            settings["trustedWorkspaces"] = [session["cwd"]]
     elif mode and mode != "default":
         argv.extend(["--mode", "accept-edits" if mode == "workspace" else mode])
     if session.get("sandbox"):

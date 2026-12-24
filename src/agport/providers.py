@@ -52,6 +52,7 @@ def configure_mcp(provider, spec, definitions):
 
 
 def launch(session, *, schema_path=None, endpoint=None, prompt=None):
+    permissions.check_bypass(session)
     sid = session["id"]
     backend = select_backend(session["provider"], session.get("backend"))
     endpoint = endpoint or Endpoints().for_session(session)
@@ -96,8 +97,11 @@ def claude_command(session, spec, server, hint, effort):
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
     argv = ["claude", *spec.argv]
-    if session.get("permission_mode") == "auto":
-        argv.extend(["--permission-mode", "auto"])
+    mode = session.get("permission_mode")
+    if mode == "bypass":
+        argv.append("--dangerously-skip-permissions")
+    elif mode in permissions.CLAUDE_MODES:
+        argv.extend(["--permission-mode", permissions.CLAUDE_MODES[mode]])
     if backend == "exec":
         argv.append("-p")
     if backend == "protocol":
@@ -148,7 +152,7 @@ def codex_command(session, spec, server, effort, schema_path):
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
     remote = backend == "pty" or (session_skills.native(session) and backend == "exec")
-    auto = session.get("permission_mode") == "auto"
+    mode = session.get("permission_mode")
     if remote or any(s.get("env") or s.get("headers") for s in spec.servers.values()):
         spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
     overrides = []
@@ -183,19 +187,20 @@ def codex_command(session, spec, server, effort, schema_path):
         # Discovery roots are scoped to one app-server process. The CLI and
         # TUI connect only to this worker's server, never the default socket.
         address = "unix://" + str(Path(spec.workspace.name) / "rpc.sock")
-        if auto:
+        if mode in permissions.CODEX_SANDBOX:
             # Remote clients cannot set approval flags. Configure their private server.
+            policy = "on-request" if mode == "auto" else "never"
             overrides.extend(
                 [
                     "-c",
-                    'approval_policy="on-request"',
+                    f'approval_policy="{policy}"',
                     "-c",
-                    'approvals_reviewer="auto_review"',
-                    "-c",
-                    'sandbox_mode="workspace-write"',
+                    f'sandbox_mode="{permissions.CODEX_SANDBOX[mode]}"',
                 ]
             )
-        if directories:
+            if mode == "auto":
+                overrides.extend(["-c", 'approvals_reviewer="auto_review"'])
+        if directories and mode != "bypass":
             overrides.extend(
                 [
                     "-c",
@@ -211,8 +216,14 @@ def codex_command(session, spec, server, effort, schema_path):
                 # Remote resume otherwise keeps the thread's previous effort.
                 argv.extend(["--effort", effort])
     else:
-        argv = ["codex", *overrides, "exec", "--json"]
-        if auto:
+        argv = ["codex", *overrides]
+        if mode == "workspace":
+            # Some exec versions ignore the top-level --ask-for-approval flag.
+            argv.extend(["-c", 'approval_policy="never"', "--sandbox", "workspace-write"])
+        elif mode == "bypass":
+            argv.append("--dangerously-bypass-approvals-and-sandbox")
+        argv.extend(["exec", "--json"])
+        if mode == "auto":
             argv.append("--approve-for-me")
         for directory in directories:
             argv.extend(["--add-dir", directory])
@@ -326,7 +337,16 @@ async def claude_events(proc, channel, emit):
         yield event
 
 
-async def claude(proc, prompt, emit, streaming, structured=False, compact=False, channel=None):
+async def claude(
+    proc,
+    prompt,
+    emit,
+    streaming,
+    structured=False,
+    compact=False,
+    channel=None,
+    permission_mode="auto",
+):
     if streaming:
         await write(proc, claude_input(prompt))
     else:
@@ -339,7 +359,7 @@ async def claude(proc, prompt, emit, streaming, structured=False, compact=False,
             emit("native", event["session_id"])
             if channel:
                 channel.open(proc)
-            emit("permission", permissions.claude(event.get("permissionMode")))
+            emit("permission", permissions.claude(event.get("permissionMode"), permission_mode))
             native_id = event["session_id"]
             model = event.get("model")
         elif (
@@ -412,7 +432,7 @@ async def claude(proc, prompt, emit, streaming, structured=False, compact=False,
             return event.get("result", "")
 
 
-async def codex_exec(proc, prompt, emit):
+async def codex_exec(proc, prompt, emit, permission_mode):
     await send_text(proc, prompt)
     answer = ""
     while True:
@@ -432,6 +452,8 @@ async def codex_exec(proc, prompt, emit):
                 "web_search",
             ):
                 emit("tool", item.get("tool") or item["type"])
+                if item["type"] == "command_execution":
+                    permissions.check_command(item, permission_mode, emit)
         elif kind == "turn.failed":
             raise PortError((event.get("error") or {}).get("message") or "Codex turn failed")
         elif kind == "turn.completed":
@@ -520,22 +542,25 @@ class Codex:
     async def start(self, session):
         await self.initialize(session)
         params = {"cwd": session["cwd"]}
-        if session.get("permission_mode") == "auto":
+        mode = session.get("permission_mode")
+        if mode in permissions.CODEX_SANDBOX:
             params.update(
-                sandbox="workspace-write",
-                approvalPolicy="on-request",
-                approvalsReviewer="auto_review",
+                sandbox=permissions.CODEX_SANDBOX[mode],
+                approvalPolicy="on-request" if mode == "auto" else "never",
             )
+            if mode == "auto":
+                params["approvalsReviewer"] = "auto_review"
         if session["model"]:
             params["model"] = session["model"]
-        if session.get("instructions") or session.get("add_dirs"):
+        directories = session.get("add_dirs") if mode != "bypass" else None
+        if session.get("instructions") or directories:
             existing = await self.config(session)
         if instructions := session.get("instructions"):
             params["developerInstructions"] = append_instructions(existing, instructions)
         config = {}
         if session.get("effort"):
             config["model_reasoning_effort"] = session["effort"]
-        if directories := session.get("add_dirs"):
+        if directories:
             sandbox = existing.get("sandbox_workspace_write") or {}
             roots = (sandbox.get("writable_roots") or []) + directories
             config["sandbox_workspace_write"] = {"writable_roots": list(dict.fromkeys(roots))}
@@ -548,15 +573,19 @@ class Codex:
             reply = await self.request("thread/start", params)
         thread = reply["thread"]["id"]
         self.emit("native", thread)
-        self.emit(
-            "permission",
-            permissions.codex(reply.get("approvalPolicy"), reply.get("approvalsReviewer")),
+        evidence = permissions.codex(
+            reply.get("approvalPolicy"), reply.get("approvalsReviewer"), reply.get("sandbox"), mode
         )
+        self.emit("permission", evidence)
+        if mode in ("workspace", "bypass") and (
+            not evidence or evidence.get("permission_fallback")
+        ):
+            raise PortError(f"Codex did not confirm {mode} permissions. No prompt sent.")
         self.model = session["model"] or reply.get("model")
         self.default_effort = session.get("effort") or reply.get("reasoningEffort")
-        if session.get("add_dirs"):
+        if directories:
             roots = reply.get("sandbox", {}).get("writableRoots", [])
-            if not set(session["add_dirs"]).issubset(roots):
+            if not set(directories).issubset(roots):
                 raise PortError("Codex did not grant the requested additional workspace roots")
         return thread
 
@@ -577,7 +606,13 @@ class Codex:
         try:
             if channel:
                 channel.open(self.proc, thread=self.thread, turn_id=turn_id)
-            return await self.follow(self.thread, turn_id, compact=compact, channel=channel)
+            return await self.follow(
+                self.thread,
+                turn_id,
+                compact=compact,
+                channel=channel,
+                permission_mode=session.get("permission_mode"),
+            )
         except asyncio.CancelledError:
             with suppress(OSError, asyncio.TimeoutError):
                 await asyncio.wait_for(
@@ -632,7 +667,7 @@ class Codex:
         result = await self.request("turn/start", params)
         return result["turn"]["id"]
 
-    async def follow(self, thread, turn_id, *, compact=False, channel=None):
+    async def follow(self, thread, turn_id, *, compact=False, channel=None, permission_mode=None):
         answer = ""
         confirmed = measured = False
         while True:
@@ -671,6 +706,8 @@ class Codex:
                     "dynamicToolCall",
                 ):
                     self.emit("tool", item.get("tool") or kind)
+                    if kind == "commandExecution":
+                        permissions.check_command(item, permission_mode, self.emit)
             if msg["method"] == "turn/completed" and params["turn"]["id"] == turn_id:
                 turn = params["turn"]
                 if turn["status"] != "completed":
@@ -881,6 +918,14 @@ class Worker:
                 )
             return await ADAPTERS[session["provider"]].turn(self, session, prompt, emit)
         except (PortError, BrokenPipeError, ConnectionResetError) as e:
+            if (
+                session["provider"] == "codex"
+                and session.get("permission_mode") != "bypass"
+                and (
+                    error := permissions.sandbox_error(f"{e}\n{self.tail.decode(errors='replace')}")
+                )
+            ):
+                raise PortError(error) from None
             if self.tail and self.proc.stdout and self.proc.stdout.at_eof():
                 tail = self.tail
                 if session["provider"] == "agy" and self.permission:

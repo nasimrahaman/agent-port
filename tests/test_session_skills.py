@@ -256,6 +256,24 @@ class SessionSkills(PortTestCase):
                     )
                 )
 
+    def test_codex_exec_with_native_skills_configures_explicit_permissions_on_server(self):
+        os.environ["AGP_ALLOW_BYPASS"] = "1"
+        for mode, sandbox in (("workspace", "workspace-write"), ("bypass", "danger-full-access")):
+            self.trace.write_text("")
+            s = Session.create(
+                "codex", backend="exec", skills=[self.a], permission_mode=mode, prompt="hello"
+            )
+            s.wait(timeout=8)
+            s.close()
+            argv = next(a for a in self.recorded("argv") if "--listen" in a)
+            self.assertIn('approval_policy="never"', argv)
+            self.assertIn(f'sandbox_mode="{sandbox}"', argv)
+            self.assertNotIn('approvals_reviewer="auto_review"', argv)
+            client = next(a for a in self.recorded("argv") if "--remote" in a)
+            self.assertTrue(
+                {"--sandbox", "--dangerously-bypass-approvals-and-sandbox"}.isdisjoint(client)
+            )
+
     def test_codex_remote_settings_and_schema_turns(self):
         os.environ["AGP_FIXTURE_WRITABLE_ROOT"] = str(self.root)
         s = Session.create(

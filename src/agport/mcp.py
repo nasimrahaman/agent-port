@@ -35,7 +35,7 @@ SKILL_MODE = {
 BACKEND = {**TEXT, "enum": list(BACKENDS), "description": "See providers for supported modes"}
 PERMISSION_MODE = {
     **TEXT,
-    "description": "New sessions use auto review unless specified. Pass default to use the provider's own settings. See providers for agy modes.",
+    "description": "Omit for auto review. Use default for provider settings, workspace for local edits or bypass only on isolated hosts with daemon opt-in. See providers for supported modes.",
 }
 TOOLS = {
     "list_mcp": ("List registered MCP server names, transports and approvals.", [], {}),

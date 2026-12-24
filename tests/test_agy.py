@@ -318,6 +318,37 @@ class Antigravity(PortTestCase):
             self.client.overview(managed=True)["sessions"][0]["permission_mode"], "workspace"
         )
 
+    def test_bypass_pty_trust_is_scoped_to_the_worker_directory(self):
+        os.environ["AGP_ALLOW_BYPASS"] = "1"
+        extra = self.root / "other"
+        extra.mkdir()
+        for backend, options in (
+            ("pty", {"permission_mode": "bypass"}),
+            ("pty", {"permission_mode": "workspace"}),
+            ("pty", {"tool_permission": "always-proceed"}),
+            ("exec", {"permission_mode": "bypass"}),
+            ("protocol", {"permission_mode": "bypass"}),
+        ):
+            with self.subTest(backend=backend, options=options):
+                s = Session.create(
+                    "agy",
+                    backend=backend,
+                    cwd=self.project,
+                    add_dirs=[extra],
+                    prompt="hello",
+                    **options,
+                )
+                s.wait(6)
+                s.close()
+                spec = self.launches()[-1]
+                self.assertEqual(spec["argv"].count("--settings"), 1)
+                settings = spec["settings"]
+                if backend == "pty" and options.get("permission_mode") == "bypass":
+                    self.assertEqual(settings["trustedWorkspaces"], [str(self.project)])
+                else:
+                    self.assertNotIn("trustedWorkspaces", settings)
+                self.assertEqual(self.settings.read_text(), '{"untouched":true}')
+
     def test_unsupported_options_and_bypass_guard(self):
         for options in (
             {"backend": "pty", "output_schema": {"type": "object"}},

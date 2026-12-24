@@ -180,25 +180,30 @@ mode explicitly requests workspace-write, even with a read-only profile.
 ```sh
 agp new codex -n worker -p "Run the tests." --wait --json
 agp new codex -n reviewer --permission-mode default -p "Review the diff." --wait --json
+agp new claude --permission-mode workspace -p "Fix the typo in README.md." --wait --json
 agp show worker --json
 agp overview --attention --managed --json
 ```
 
-Python and standalone MCP accept `permission_mode="auto"` or
-`permission_mode="default"`. AGP saves the choice across restarts.
+Use `--permission-mode` on `new` or `adopt`, or pass `permission_mode`
+in Python and standalone MCP. AGP saves the choice across restarts.
 Same-provider children inherit the mode. Cross-provider children start
 with `auto`. Injected agents cannot change the mode. Older managed
 sessions without a saved mode use `auto` for their next turn.
 
-| Provider | What AGP requests in `auto` |
-| --- | --- |
-| Codex | [Auto review](https://learn.chatgpt.com/docs/sandboxing/auto-review) with workspace-write, on-request approvals and the `auto_review` reviewer. Local exec and PTY clients use `--approve-for-me`. |
-| Claude Code | [`--permission-mode auto`](https://code.claude.com/docs/en/permission-modes). Claude decides eligibility using its model, account and settings. |
-| Antigravity | [`--mode auto`](https://antigravity.google/docs/cli/modes/). The CLI can fall back to default when the terminal sandbox is unavailable. |
+| Provider | `auto` (when omitted) | `workspace` | `bypass` (opt-in) |
+| --- | --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/cli/reference/) | Workspace-write with [automatic review](https://learn.chatgpt.com/docs/sandboxing/auto-review) of on-request approvals | Workspace-write with approvals set to `never` | Danger-full-access with approvals set to `never` |
+| [Claude Code](https://code.claude.com/docs/en/permission-modes) | `auto`, subject to model, account and settings | `acceptEdits` | `--dangerously-skip-permissions` |
+| [Antigravity](https://antigravity.google/docs/cli/modes/) | `auto`, which can fall back to default if the terminal sandbox is unavailable | `accept-edits` | `--dangerously-skip-permissions` |
 
-`permission_mode` records the request. For auto requests, check
+`workspace` has provider-specific limits. Codex runs commands in its
+sandbox without asking for escalation. Claude and Antigravity can accept
+edits while still denying other tools. Use OS isolation for untrusted code.
+
+`permission_mode` records the request. For `auto`, `workspace` or `bypass`, check
 `effective_permission_mode` in `wait --json`, `show --json` or `overview --json`.
-`auto` means the provider confirmed the policy. `unknown` means AGP lacks
+An exact match confirms the policy. `unknown` means AGP lacks
 confirmation, for example when a transcript is missing or Antigravity
 only reports its tool permission preset. A confirmed change includes
 `permission_fallback` and appears in `overview --attention`. A turn can still
@@ -210,6 +215,46 @@ accepted `permission_modes` and `default_permission_mode` per backend.
 Check the actual turn to verify support in the installed CLI. With
 `--permission-mode default` AGP sends no mode override. The provider may
 still select auto if configured to do so. Separate tool grants still apply.
+
+#### Unattended sessions on an isolated host
+
+**Bypass can allow arbitrary commands with the daemon user's access.**
+Use a disposable, isolated environment without sensitive files or credentials.
+Start a fresh daemon there and request bypass for a specific session.
+
+```sh
+AGP_ALLOW_BYPASS=1 agp start
+agp new codex --permission-mode bypass --max-children 0 -p "Run the tests." --wait --json
+```
+
+The startup flag alone leaves the default at `auto`. An existing daemon keeps
+its startup environment. To change it, let active turns finish, run `agp stop`
+and start again with or without the flag. AGP checks the grant before creating
+or adopting a bypass session and again before running saved work. A child
+can inherit bypass only from a bypass parent using the same provider.
+
+Codex protocol checks the sandbox and approval policy before sending the
+prompt in `workspace` and `bypass`.
+
+With `--backend pty --permission-mode bypass`, AGP also passes two
+provider-specific settings for the lifetime of the worker.
+
+- Claude Code skips the [bypass confirmation](https://code.claude.com/docs/en/settings-reference#skipdangerousmodepermissionprompt).
+  It can still ask you to trust a new repository.
+- Antigravity receives the session's working directory in
+  [`trustedWorkspaces`](https://antigravity.google/docs/cli/reference/).
+  This authorizes project code to run. AGP leaves extra directories out of
+  that list. Complete first-run setup once with `agy` under the daemon's account.
+
+AGP leaves your saved settings unchanged. Use `agp attach ID -i` if the
+provider is waiting for sign-in, onboarding or a separate trust decision.
+
+On some hosts, Codex can return an answer even if Bubblewrap, user namespaces,
+Landlock or seccomp prevented the shell from starting. AGP fails the turn
+when it recognizes a startup error in a failed command, provider error or
+recent transcript. Check the host settings and any partial work. On an
+already isolated machine, you can explicitly create a separate bypass session.
+AGP never changes the policy or resubmits the prompt on its own.
 
 ### Antigravity CLI
 
@@ -234,7 +279,8 @@ changes, AGP resumes the recorded `conversation_id` with `--conversation`.
 An interrupt stops the worker. Use `send` to continue the same conversation.
 
 Use `pty` to join a running Antigravity turn or respond to a workspace
-trust or tool approval prompt. The CLI handles first-run setup interactively.
+trust or tool approval prompt. After first-run setup, [opt-in bypass](#unattended-sessions-on-an-isolated-host)
+can start a PTY in a new working directory without attaching.
 
 ```sh
 agp new agy --backend pty -n pair-agy -p "Review the changes in this repo."
@@ -296,7 +342,7 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | Option | Effect |
 | --- | --- |
 | `--effort LEVEL` | Choose default reasoning effort. Override one managed `exec` or `protocol` turn with `send --effort`. The available levels depend on the model. |
-| `--permission-mode default` | Use provider settings on `new` or `adopt`. Omit for [automatic permission review](#automatic-permission-review). Check `effective_permission_mode` on auto turns. |
+| `--permission-mode workspace` | Set `auto`, `default`, `workspace` or opt-in `bypass` on `new` or `adopt`. Omit for [automatic permission review](#automatic-permission-review). |
 | `--instructions TEXT` | Append standing guidance to Codex developer instructions, Claude's system prompt or Antigravity workspace rules. The user's prompt stays separate. |
 | `--skill DIR` | Assign a [session skill](#assign-skills-to-one-session) by directory or `SKILL.md` path. Repeat for more skills. |
 | `--skill-mode native` | Use provider discovery (default). Choose `mcp` for AGP's text reader. |
@@ -706,7 +752,7 @@ agp overview --provider claude --cwd ~/python --max-bytes 4096 --json
 ```
 
 Check `attention` for blockers, input requests, failures, interruptions,
-permission denials and auto mode fallbacks. A denial may have been worked around. Each row
+permission denials and permission mode fallbacks. A denial may have been worked around. Each row
 keeps its underlying `status` alongside the summary `state` and its `basis`.
 For example, a worker can finish a turn asking for credentials. If it reports
 that blocker, the supervisor sees `status=completed` and `state=blocked`.
@@ -1252,7 +1298,7 @@ Payloads live in caller-owned temporary directories under the port.
 
 | Startup variable | Default | Scope |
 | --- | ---: | --- |
-| `AGP_ALLOW_BYPASS` | unset | Set to 1 to permit explicit Antigravity bypass requests. |
+| `AGP_ALLOW_BYPASS` | unset | Set to `1` to permit explicit `bypass` requests for coding providers and Antigravity's `always-proceed` preset. |
 | `AGP_MAX_DEPTH` | 3 | Delegation levels below a root. Set to 0 to disable children. |
 | `AGP_MAX_CHILDREN` | 8 | Open direct children per parent |
 | `AGP_MAX_JOBS` | 16 | Simultaneous provider turns, including supervisors |
