@@ -3,9 +3,11 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
+import tty
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -38,12 +40,82 @@ def delegate(provider):
     return json.loads(json.loads(response)["result"]["content"][0]["text"])["id"]
 
 
-assert "--no-server" in args and "--disable-slash-commands" in args
-assert option("--output-format") == "stream-json"
+def interactive(prompt):
+    assert sys.stdout.isatty() and os.tcgetpgrp(0) == os.getpgrp()
+    assert not any(flag in args for flag in ("-p", "--input-format", "--output-format"))
+    hooks = json.loads((cfg / "hooks.json").read_text())["agent-port"]
+    logs = (
+        Path.home()
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / native
+        / ".system_generated"
+        / "logs"
+    )
+    logs.mkdir(parents=True, exist_ok=True)
+    transcript = logs / "transcript_full.jsonl"
+
+    def notify(event, **fields):
+        body = dict(
+            hookEventName=event,
+            conversationId=native,
+            rootConversationId=native,
+            transcriptPath=str(transcript),
+            **fields,
+        )
+        command = shlex.split(hooks[event][0]["command"])
+        subprocess.run(command, input=json.dumps(body).encode(), check=True)
+
+    tty.setraw(0)
+    number = n
+    while True:
+        notify("PreInvocation", initialNumSteps=2 * number + 1)
+        os.write(1, b"\x1b[32mterminal-ready\x1b[0m")
+        if prompt == "ask":
+            prompt = os.read(0, 1).decode()
+        if prompt == "sleep":
+            time.sleep(60)
+        if prompt == "eof":
+            return
+        number += 1
+        state.write_text(str(number))
+        if prompt in ("ERROR", "USER_CANCELED", "MAX_INVOCATIONS"):
+            notify("Stop", terminationReason=prompt)
+            return
+        answer = f"{number}:{prompt}"
+        if prompt == "echo-key":
+            answer = os.environ["GEMINI_API_KEY"]
+        if prompt.startswith("delegate "):
+            answer = delegate(prompt.split()[1])
+        if prompt != "stale":
+            row = {
+                "step_index": 2 * number - 1,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "status": "DONE",
+                "content": answer,
+                "thinking": "private-trace",
+            }
+            with transcript.open("a") as out:
+                print(json.dumps(row), file=out)
+        notify("Stop", terminationReason="NO_TOOL_CALL", fullyIdle=True)
+        data = bytearray()
+        while not data.endswith(b"\x1b[201~\r"):
+            data.extend(os.read(0, 4096))
+        assert data.startswith(b"\x1b[200~")
+        prompt = data[6:-7].decode()
+
+
+assert "--no-server" in args
+pty = "--prompt-interactive" in args
 streaming = option("--input-format") == "stream-json"
-assert streaming == ("-p" not in args)
+if not pty:
+    assert "--disable-slash-commands" in args
+    assert option("--output-format") == "stream-json"
+    assert streaming == ("-p" not in args)
 settings = json.loads(option("--settings"))
-workspace = Path(args[-1])
+workspace = Path(args[-3] if pty else args[-1])
 cfg = workspace / ".agents"
 servers = json.loads((cfg / "mcp_config.json").read_text())["mcpServers"]
 server = servers["agp"]
@@ -69,6 +141,10 @@ if path := os.getenv("AGP_AGY_TRACE"):
             ),
             file=out,
         )
+if pty:
+    interactive(option("--prompt-interactive"))
+    sys.exit(0)
+
 emit(
     "init",
     model=option("--model"),

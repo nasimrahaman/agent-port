@@ -7,7 +7,7 @@ description: Coordinate persistent local Codex, Claude Code and Antigravity sess
 
 Run `agp skill install` once. Verify with `agp skill status`.
 
-Check readiness with `agp providers --check --json` or MCP `providers(check=true)`. Use `--backend exec` per turn, `protocol` for reuse or `pty` (Claude/Codex) for `agp attach ID -i` (Ctrl-] detaches).
+Check readiness with `agp providers --check --json` or MCP `providers(check=true)`. Use `--backend exec` per turn, `protocol` for reuse or `pty` (Claude/Codex/agy) for `agp attach ID -i` (Ctrl-] detaches).
 
 1. **Check progress.** Use `agp overview --json` or MCP `overview`. Check attention first. Find history with `agp search "phrase" --json`. Check provider, directory and parent before reuse. Leave unrelated sessions alone.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Use `agy` for Antigravity, `claude` for Claude or `echo` offline. Scope workers with `--instructions`, `--effort high`, `--max-runtime 600` and `--max-children 0` for leaves. See `--endpoint`, `--output-schema`, `--add-dir`. Save **id and turn**.

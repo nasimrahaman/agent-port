@@ -104,7 +104,6 @@ ADAPTERS = {
         ("login", "--status"),
         "GEMINI_API_KEY",
         "GOOGLE_GEMINI_BASE_URL",
-        backends=("exec", "protocol"),
         compact=False,
         options=(
             "permission_mode",

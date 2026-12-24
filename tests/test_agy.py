@@ -1,15 +1,20 @@
 """Antigravity CLI, daemon, scoped MCP and read-only native history."""
 
+import asyncio
+import base64
 import fcntl
 import json
 import os
 import sqlite3
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from test_port import PortTestCase, cli
 
-from agport import Client, PortError, Session, TurnError
+from agport import Client, PortError, Session, TurnError, native
+from agport.agy_pty import Interactive, hook
+from agport.common import ProviderInterrupted
 from agport.mcp import invoke
 
 KEY = "secret-agy-456"
@@ -26,6 +31,159 @@ class Antigravity(PortTestCase):
 
     def launches(self):
         return [json.loads(line) for line in self.trace.read_text().splitlines()]
+
+    def test_interactive_lifetime_paste_and_restart(self):
+        created = json.loads(
+            cli(
+                "new",
+                "agy",
+                "--backend",
+                "pty",
+                "--effort",
+                "high",
+                "--instructions",
+                "Proofread",
+                "-p",
+                "one",
+                "--json",
+            )
+        )
+        s = Session(created["id"])
+        self.assertEqual(s.wait(6), "1:one")
+        first = s.info()
+        self.assertTrue(first["pid"])
+        with self.assertRaises(PortError):
+            s.send("change", effort="low")
+        with self.assertRaises(PortError):
+            s.send("break\x1b[201~")
+        s.send("multi\nline →")
+        self.assertEqual(s.wait(6), "2:multi\nline →")
+        self.assertEqual(s.info()["pid"], first["pid"])
+        self.assertEqual(s.wait(turn=1), "1:one")
+        self.stop()
+        s.send("again")
+        self.assertEqual(s.wait(6), "3:again")
+        self.assertEqual(s.info()["native_id"], first["native_id"])
+        spec = self.launches()[-1]
+        self.assertIn("Proofread", spec["instructions"])
+        self.assertIn("high", spec["argv"])
+        self.assertIn("--conversation", spec["argv"])
+        self.assertEqual(spec["argv"][-2:], ["--prompt-interactive", "again"])
+        self.assertNotIn("private-trace", str(list(s.events())))
+        self.assertEqual(self.settings.read_text(), '{"untouched":true}')
+        self.assertFalse((self.project / ".agents").exists())
+        self.assertFalse((self.root / ".gemini/config/hooks.json").exists())
+        s.close()
+        self.assertFalse(list(self.home.glob("tty-*")))
+        self.assertFalse(list(self.home.glob("agy-*")))
+
+    def test_interactive_attach_and_delegate(self):
+        row = invoke(self.client, "new", {"provider": "agy", "backend": "pty", "prompt": "ask"})
+        s = Session(row["id"])
+        args = {"session": s.id, "turn": 1, "token": "operator", "after": 0}
+        for _ in range(120):
+            if s.info()["native_id"]:
+                reply = self.client.call("terminal", **args)
+                if b"terminal-ready" in base64.b64decode(reply["data"]):
+                    break
+            time.sleep(0.025)
+        else:
+            self.fail("Interactive worker did not become ready")
+        self.client.call("terminal", **args, detach=True)
+        self.assertEqual(s.info()["status"], "running")
+        self.client.call("terminal", **{**args, "token": "second"}, data="eQ==")
+        self.assertEqual(s.wait(6), "1:y")
+        self.assertNotIn("terminal-ready", str(list(s.events())))
+        s.send("delegate codex")
+        child = Session(s.wait(6))
+        self.assertEqual(child.wait(6), "first:child")
+        self.assertEqual(child.info()["parent"], s.id)
+        child.close()
+        s.close()
+
+    def test_interactive_escape_requires_idle_and_no_result(self):
+        from types import SimpleNamespace
+
+        sid = "c46894b4-979c-42d2-b827-379a710542d1"
+        spec = SimpleNamespace(workspace=SimpleNamespace(name=str(self.root)))
+        (self.root / ".agents").mkdir()
+        terminal = Interactive(spec, ["test"], self.root / "result")
+        terminal.started.write_text(json.dumps({"native": sid, "first_step": 1}))
+        item = native.Native("agy", sid, "", 0, status="open", state="busy")
+        events = []
+
+        def poll():
+            terminal.check_at = 0
+            asyncio.run(terminal.poll(lambda *args: events.append(args)))
+
+        with patch.object(native, "resolve", return_value=item) as resolve:
+            terminal.escaped()
+            poll()
+            resolve.assert_called_once_with("agy:" + sid)
+            item.state = "idle"
+            terminal.result.touch()
+            poll()
+            terminal.result.unlink()
+            with self.assertRaises(ProviderInterrupted):
+                poll()
+        self.assertEqual(events, [("native", sid)])
+
+    def test_interactive_errors_cancel_and_stale_reply(self):
+        s = Session.create("agy", backend="pty", prompt="one")
+        self.assertEqual(s.wait(6), "1:one")
+        for prompt in ("stale", "ERROR", "USER_CANCELED", "MAX_INVOCATIONS", "eof"):
+            row = self.client.send(s.id, prompt, wait=True, timeout=6)
+            self.assertEqual(
+                row["status"], "interrupted" if prompt == "USER_CANCELED" else "failed"
+            )
+            self.assertIsNone(row["answer"])
+            self.assertIsNone(s.info()["pid"])
+        self.assertEqual([e["text"] for e in s.events() if e["kind"] == "message"], ["1:one"])
+        s.send("continue")
+        self.assertEqual(s.wait(6), "6:continue")
+
+    def test_interactive_hook_scope_and_transcript_boundaries(self):
+        sid = "c46894b4-979c-42d2-b827-379a710542d1"
+        result = self.root / "result"
+        path = self.settings.parent / "brain" / sid / ".system_generated/logs/transcript.jsonl"
+        path.parent.mkdir(parents=True)
+        payload = {
+            "hookEventName": "Stop",
+            "conversationId": sid,
+            "rootConversationId": sid,
+            "terminationReason": "NO_TOOL_CALL",
+            "transcriptPath": str(path),
+            "fullyIdle": True,
+        }
+        self.assertIsNone(hook(result, {**payload, "rootConversationId": "unrelated"}))
+        row = {
+            "step_index": 3,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "answer",
+        }
+        path.write_text(json.dumps(row))
+        self.assertIn("error", hook(result, payload)[1])
+        (self.root / "started").write_text(json.dumps({"native": sid, "first_step": 3}))
+        self.assertEqual(hook(result, payload)[1]["answer"], "answer")
+        for changes in (
+            {"type": "USER_INPUT"},
+            {"step_index": 1},
+            {"status": "ACTIVE"},
+            {"source": "SYSTEM"},
+            {"tool_calls": [{"args": "private"}]},
+        ):
+            path.write_text(json.dumps({**row, **changes}))
+            self.assertIn("error", hook(result, payload)[1])
+        path.write_text("{bad json")
+        self.assertIn("error", hook(result, payload)[1])
+        outside = self.root / "transcript.jsonl"
+        outside.write_text(json.dumps(row))
+        self.assertIn("error", hook(result, {**payload, "transcriptPath": str(outside)})[1])
+        path.unlink()
+        path.symlink_to(outside)
+        self.assertIn("error", hook(result, payload)[1])
 
     def test_cli_exec_protocol_and_usage_across_restarts(self):
         for backend in ("protocol", "exec"):
@@ -93,7 +251,7 @@ class Antigravity(PortTestCase):
         self.assertFalse((self.root / ".gemini/config/mcp_config.json").exists())
 
     def test_interrupt_resume_and_timeout(self):
-        for backend in ("exec", "protocol"):
+        for backend in ("exec", "protocol", "pty"):
             s = Session.create("agy", backend=backend, prompt="sleep")
             for _ in range(120):
                 if s.info()["native_id"]:
@@ -162,7 +320,7 @@ class Antigravity(PortTestCase):
 
     def test_unsupported_options_and_bypass_guard(self):
         for options in (
-            {"backend": "pty"},
+            {"backend": "pty", "output_schema": {"type": "object"}},
             {"effort": "ultra"},
             {"permission_mode": "bypass"},
             {"permission_mode": "unsafe"},
@@ -200,7 +358,10 @@ class Antigravity(PortTestCase):
         self.assertEqual(info["auth_mode"], "login")
         self.assertEqual(info["reason"], "signed_out")
         self.assertEqual(info["default"], "protocol")
-        self.assertCountEqual(info["backends"], ["exec", "protocol"])
+        self.assertCountEqual(info["backends"], ["exec", "protocol", "pty"])
+        self.assertTrue(info["backends"]["pty"]["interactive"])
+        self.assertFalse(info["backends"]["pty"]["turn_effort"])
+        self.assertNotIn("output_schema", info["backends"]["pty"]["session_options"])
         self.assertFalse(info["backends"]["protocol"]["compact"])
         self.assertIn("permission_mode", info["backends"]["exec"]["session_options"])
         url = "https://gemini.example/test"
@@ -213,7 +374,7 @@ class Antigravity(PortTestCase):
         self.assertTrue(info["ready"])
         self.assertEqual(info["auth_mode"], "api_key")
         self.assertEqual(info["endpoint"], "gemini.example")
-        for backend in ("exec", "protocol"):
+        for backend in ("exec", "protocol", "pty"):
             s = Session.create("agy", backend=backend, prompt="echo-key")
             self.assertEqual(s.wait(6), "[redacted]")
             spec = self.launches()[-1]

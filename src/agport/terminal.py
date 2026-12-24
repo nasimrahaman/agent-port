@@ -17,7 +17,7 @@ import tty
 from contextlib import suppress
 from pathlib import Path
 
-from .common import PortError, home
+from .common import PortError, ProviderInterrupted, home
 
 # Keep the latest screen changes for a human joining mid-turn. Raw terminal
 # bytes stay out of the replayable journal, the dashboard and the MCP tools.
@@ -39,6 +39,13 @@ def report(path, payload):
             result["error"] = (
                 payload.get("error_details") or payload.get("error") or "Claude failed"
             )
+    elif payload.get("hookEventName") in ("PreInvocation", "Stop"):
+        from .agy_pty import hook
+
+        update = hook(path, payload)
+        if not update:
+            return
+        path, result = update
     else:
         return
     with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
@@ -56,6 +63,7 @@ class Terminal:
     def __init__(self):
         self.directory = tempfile.TemporaryDirectory(prefix="tty-", dir=home())
         self.result = Path(self.directory.name) / "result"
+        self.agy = None
         self.fd = None
         self.screen = bytearray()
         self.offset = 0
@@ -69,11 +77,17 @@ class Terminal:
         callback = [*helper, "report", str(self.result)]
         if session["provider"] == "codex":
             spec.argv[1:1] = ["-c", "notify=" + json.dumps(callback)]
-        else:
+        elif session["provider"] == "claude":
             hook = {"type": "command", "command": shlex.join(callback)}
             hooks = {event: [{"hooks": [hook]}] for event in ("Stop", "StopFailure")}
             spec.argv.extend(["--settings", json.dumps({"hooks": hooks})])
-        spec.argv.extend(["--", prompt])
+        elif session["provider"] == "agy":
+            from .agy_pty import Interactive
+
+            self.agy = Interactive(spec, callback, self.result)
+        else:
+            raise PortError("Provider does not support a PTY")
+        spec.argv.extend(["--prompt-interactive" if self.agy else "--", prompt])
         if spec.env.get("TERM", "dumb") == "dumb":
             spec.env["TERM"] = "xterm-256color"
         self.fd, slave = os.openpty()
@@ -141,6 +155,8 @@ class Terminal:
         if data:
             with suppress(BlockingIOError):
                 count = os.write(self.fd, data)
+                if self.agy and data == b"\x1b":
+                    self.agy.escaped()
         start = max(args["after"], self.offset - len(self.screen))
         output = self.screen[start - self.offset :] if start < self.offset else b""
         return {"after": self.offset, "data": base64.b64encode(output).decode(), "written": count}
@@ -161,12 +177,14 @@ class Terminal:
     async def turn(self, proc, prompt, emit, *, first):
         self.writer = None
         if not first:
-            if self.result.exists():
+            if self.result.exists() or (self.agy and self.agy.started.exists()):
                 raise PortError(
                     "Unexpected terminal completion between turns. Check the conversation."
                 )
             await self.paste(prompt)
         while not self.result.exists():
+            if self.agy:
+                await self.agy.poll(emit)
             if proc.returncode is not None:
                 raise PortError(
                     f"Interactive provider exited with code {proc.returncode} before reporting completion"
@@ -174,7 +192,11 @@ class Terminal:
             await asyncio.sleep(0.05)
         result = json.loads(self.result.read_bytes())
         self.result.unlink()
-        emit("native", result["native"])
+        native = self.agy.finish() if self.agy else None
+        if result.get("native") and result["native"] != native:
+            emit("native", result["native"])
+        if result.get("interrupted"):
+            raise ProviderInterrupted("Interactive turn interrupted")
         if result.get("error"):
             raise PortError(str(result["error"]))
         if result["answer"] is None:
