@@ -43,7 +43,7 @@ agp close "$id"
 
 MCP examples use named arguments. Send a JSON object such as `{"session":"abc123def456","turn":2,"timeout":15}` to the corresponding tool.
 
-- For `new`, choose `codex`, `claude`, or `echo`. Optional flags include `--backend MODE`, `-n NAME`, `-m MODEL` and operator-only `-C DIR`. MCP uses `backend`, `name`, `model` and absolute `cwd`. Children inherit their parent's workspace.
+- For `new`, choose `codex`, `claude`, `agy` or `echo`. Optional flags include `--backend MODE`, `-n NAME`, `-m MODEL` and operator-only `-C DIR`. MCP uses `backend`, `name`, `model` and absolute `cwd`. Children inherit their parent's workspace.
 - Codex and Antigravity (`agy`) default to `protocol` and Claude to `exec`. All three support `pty`. Echo accepts only `exec`. Backend selection applies to one session, including after a restart. Choose it on creation or adoption. With Python use `Client().providers(check=True)`, `Session.create("agy", backend="pty")` or `parent.spawn("claude", backend="protocol")`.
 - Read a multiline prompt with `agp new claude -p -` or `agp send ID -` from stdin. Prompts must contain non-whitespace text and fit in 250,000 characters.
 - Use `--wait` on managed `new` or `send` to print the answer, or the turn record with `--json`. For long jobs, dispatch with `--json` first and save the returned ID and turn before calling `wait`. A timeout alone gives no structured session ID.
@@ -67,6 +67,7 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | --- | --- | --- |
 | `--effort high` | `effort="high"` | Session default on creation. On `send`, override only that turn by managed ID or name on `exec` or `protocol`. |
 | `--instructions TEXT` | `instructions="Review only."` | Append standing instructions at provider startup, including resumes. Keep task input in `prompt`. |
+| `--skill DIR` | `skills=["./skills/review"]` | Assign a skill on `new` or `adopt`. Repeat for more. Children can pass along selected names. |
 | `--output-schema FILE` | `output_schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` | Request and validate a JSON object every turn. Read `output` from the completed turn. Use `exec` or `protocol`. |
 | `--max-runtime 600` | `max_runtime=600` | Positive seconds until AGP interrupts each turn, including provider startup. |
 | `--max-children 0` | `max_children=0` | Maximum open direct AGP children. Zero makes a leaf. Closing a child frees a slot. |
@@ -76,6 +77,13 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--base-url https://gateway.example/v1 --api-key-env MY_KEY` | `base_url="https://gateway.example/v1", api_key_env="MY_KEY"` | Operator only. Use a daemon variable name or `--api-key-file PATH` (`api_key_file`) instead of a named profile. Never paste a key value. |
 
 Codex, Claude and Antigravity accept provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
+
+## Session skills
+
+- As operator, use `agp new codex --skill ./skills/review --skill ./skills/testing/SKILL.md` or `Session.create("codex", skills=["./skills/review", "./skills/testing"])`. Standalone MCP `new` and native `adopt` also take paths. Resolve relative paths from the caller's directory. Each `SKILL.md` needs YAML `name` and `description`.
+- As a worker, check the session catalog. When a description matches the task, call `read_skill(name="review")` before using it. Request references as needed with `read_skill(name="review", path="references/checklist.md")`. If MCP is still starting, read the file in the catalog directory with the provider's tools when permitted.
+- To pass a subset to a child, use injected MCP `new(provider="claude", skills=["review"])`, `parent.spawn("claude", skills=["review"])` or `agp new claude --skill review` from the parent. Use the YAML name. Children inherit no AGP skills automatically. Leaf workers can read assigned skills.
+- Assign only trusted directories without secrets. The reader can access current UTF-8 text files inside them up to 256 KiB each. It rejects symlinks and never executes scripts. No persistent install is needed.
 
 ## Antigravity
 

@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+from . import session_skills
 from .common import LONG_POLL, OVERVIEW_BYTES, PortError, TurnError
 from .upgrade import request
 
@@ -60,6 +61,7 @@ class Client:
         backend=None,
         effort=None,
         instructions=None,
+        skills=None,
         output_schema=None,
         max_runtime=None,
         max_children=None,
@@ -106,6 +108,7 @@ class Client:
             "allow_endpoints": allow_endpoints,
             "effort": effort,
             "instructions": instructions,
+            "skills": session_skills.paths(skills, scoped=bool(self.parent)),
             "output_schema": output_schema,
             "max_runtime": max_runtime,
             "max_children": max_children,
@@ -180,8 +183,10 @@ class Client:
     def inspect(self, ref, *, after=None, limit=30):
         return self.call("inspect", session=ref, after=after, limit=limit)
 
-    def adopt(self, ref, *, name=None, backend=None):
-        return self.call("adopt", session=ref, name=name, backend=backend)
+    def adopt(self, ref, *, name=None, backend=None, skills=None):
+        return self.call(
+            "adopt", session=ref, name=name, backend=backend, skills=session_skills.paths(skills)
+        )
 
     def context(self, session):
         """Read the latest observed token counts without starting a turn."""
@@ -307,9 +312,11 @@ class Session:
         return session
 
     @classmethod
-    def adopt(cls, ref, *, name=None, client=None, backend=None):
+    def adopt(cls, ref, *, name=None, client=None, backend=None, skills=None):
         client = client or Client()
-        return cls(client.adopt(ref, name=name, backend=backend)["id"], client=client)
+        return cls(
+            client.adopt(ref, name=name, backend=backend, skills=skills)["id"], client=client
+        )
 
     def spawn(self, provider, **options):
         """Delegate to a child of this session, inheriting its workspace."""

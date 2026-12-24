@@ -31,10 +31,10 @@ def launch(session, *, schema_path=None, endpoint=None, prompt=None):
     endpoint = endpoint or Endpoints().for_session(session)
     endpoint.require_key()
     env = dict(endpoint.env, AGP_HOME=str(home()), AGP_PARENT=sid)
-    server = {
-        "command": sys.executable,
-        "args": ["-m", "agport.mcp", "--home", str(home()), "--parent", sid],
-    }
+    args = ["-m", "agport.mcp", "--home", str(home())]
+    for skill in session.get("skills", []):
+        args.extend(("--skill", skill["name"]))
+    server = {"command": sys.executable, "args": [*args, "--parent", sid]}
     if session.get("max_children") == 0:
         hint = "AGP delegation is disabled for this session."
     else:

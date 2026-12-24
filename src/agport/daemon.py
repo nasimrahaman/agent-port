@@ -11,7 +11,17 @@ import secrets
 import signal
 from pathlib import Path
 
-from . import __version__, claude_live, context, native, native_wait, providers, transport, upgrade
+from . import (
+    __version__,
+    claude_live,
+    context,
+    native,
+    native_wait,
+    providers,
+    session_skills,
+    transport,
+    upgrade,
+)
 from .adapters import ADAPTERS
 from .common import (
     LONG_POLL,
@@ -150,6 +160,15 @@ class Port:
 
     async def run_turn(self, session, number, prompt):
         sid = session["id"]
+        if skills := session.get("skills"):
+            # Use each provider's persistent instruction channel. The user's
+            # prompt and saved instructions stay unchanged across resumes.
+            guidance = session_skills.instructions(
+                skills, delegate=session.get("max_children") != 0
+            )
+            if session.get("instructions"):
+                guidance += "\n\n" + session["instructions"]
+            session = {**session, "instructions": guidance}
         compact = session["operation"] == "compact"
 
         def emit(kind, text):
@@ -435,7 +454,7 @@ class Port:
             if r["native_id"]
         }
 
-    def adopt(self, item, *, name=None, backend=None):
+    def adopt(self, item, *, name=None, backend=None, skills=None):
         if item.status != "saved":
             raise PortError(
                 "Session is open or ownership is uncertain. Release it in the provider first."
@@ -453,6 +472,7 @@ class Port:
             None,
             native_id=item.native_id,
             backend=backend,
+            options={"skills": skills} if skills else None,
         )
 
     async def external(self, op, args):
@@ -485,6 +505,9 @@ class Port:
             return await asyncio.to_thread(
                 native.inspect, item, limit=args.get("limit", 30), after=args.get("after")
             )
+        skills = None
+        if op == "adopt" and args.get("skills") is not None:
+            skills = await asyncio.to_thread(session_skills.select, args["skills"])
         # Decide once under the same lock as explicit adoption and close. A failed
         # live request may already have reached Codex. Never retry it as a resume.
         async with self.registry:
@@ -499,8 +522,12 @@ class Port:
                     row = self.store.get(owner)
                     if args.get("backend") not in (None, row["backend"]):
                         raise PortError("Existing session uses a different backend")
+                    if skills is not None and skills != row.get("skills", []):
+                        raise PortError("Existing session uses different skills")
                     return row
-                return self.adopt(item, name=args.get("name"), backend=args.get("backend"))
+                return self.adopt(
+                    item, name=args.get("name"), backend=args.get("backend"), skills=skills
+                )
             if op == "send_ref":
                 if owner:
                     return self.send(self.store.get(owner), args["prompt"], source=item)
@@ -604,6 +631,10 @@ class Port:
                 await self.shutdown()
             return "Stopped"
         parent = self.ancestor(scope)
+        if op == "read_skill":
+            if not parent:
+                raise PortError("read_skill requires a managed session")
+            return await asyncio.to_thread(session_skills.read, parent.get("skills", []), **args)
         if op == "report":
             return report(self, parent, **args)
         if op in ("list", "search", "overview"):

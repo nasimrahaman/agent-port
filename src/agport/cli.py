@@ -187,6 +187,13 @@ def parser():
     adopt.add_argument("-n", "--name")
     for p in (new, adopt):
         p.add_argument("--backend", choices=BACKENDS, help="execution mode for this session")
+        p.add_argument(
+            "--skill",
+            dest="skills",
+            action="append",
+            metavar="DIR",
+            help="assign a skill directory or SKILL.md (repeatable, children can use granted names)",
+        )
     command("show", "inspect session metadata", True)
     logs = command("logs", "read a page of events", True)
     logs.add_argument("--limit", type=int, default=100)
@@ -455,7 +462,7 @@ def execute(a):
     if op == "inspect":
         return inspect_native(client, a)
     if op == "adopt":
-        row = client.adopt(a.session, name=a.name, backend=a.backend)
+        row = client.adopt(a.session, name=a.name, backend=a.backend, skills=a.skills)
         return output(row if a.json else row["id"], a.json)
     if op == "ls":
         return output(client.list(all=a.all, native=not a.managed and not client.parent), a.json)
@@ -487,6 +494,7 @@ def execute(a):
                     model=a.model,
                     effort=a.effort,
                     instructions=a.instructions,
+                    skills=a.skills,
                     output_schema=read_schema(a.output_schema)
                     if a.output_schema is not None
                     else None,

@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 
+from . import session_skills
 from .common import EFFORTS, PortError, session_options
 
 SCHEMA_BYTES = 64 * 1024
@@ -71,6 +72,10 @@ async def validate_options(provider, backend, parent, child_limit, options):
         validate(options, parent)
     if "effort" in options:
         check_effort(provider, options["effort"])
+    if "skills" in options:
+        options["skills"] = await asyncio.to_thread(
+            session_skills.select, options["skills"], parent
+        )
     instructions = options.get("instructions")
     if instructions is not None and (
         not isinstance(instructions, str)
