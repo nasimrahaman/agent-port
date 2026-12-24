@@ -266,10 +266,12 @@ def codex():
             return
         start = read()
     trace(start=start)
-    assert start["params"]["sandbox"] == "workspace-write"
-    policy = start["params"]["approvalPolicy"]
+    policy = start["params"].get("approvalPolicy")
     reviewer = start["params"].get("approvalsReviewer")
-    assert (policy, reviewer) in (("never", None), ("on-request", "auto_review"))
+    assert (policy, reviewer, start["params"].get("sandbox")) in (
+        (None, None, None),
+        ("on-request", "auto_review", "workspace-write"),
+    )
     resumed = start["method"] == "thread/resume"
     if resumed:
         assert start["params"]["threadId"] == native
@@ -456,9 +458,11 @@ if __name__ == "__main__":
             if 'approvals_reviewer="auto_review"' in server_args:
                 assert 'approval_policy="on-request"' in server_args
                 assert 'sandbox_mode="workspace-write"' in server_args
-            elif "exec" in args:
-                assert 'approval_policy="never"' in server_args
-                assert 'sandbox_mode="workspace-write"' in server_args
+            else:
+                assert not any(
+                    a.startswith(("approval_policy=", "approvals_reviewer=", "sandbox_mode="))
+                    for a in server_args
+                )
         assert "mcp_servers.agp" in str(server_args) and "agport.mcp" in str(server_args)
     if resume in args:
         assert args[args.index(resume) + 1] == native

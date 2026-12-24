@@ -111,22 +111,29 @@ stable handle.
 
 ### Automatic permission review
 
-Use `--permission-mode auto` on `new` or `adopt` to request the provider's
-own automatic review on `exec`, `protocol` or `pty`. For example, run a
-review and inspect the policy the provider reported for that turn.
+AGP requests **automatic review by default** for Codex, Claude Code and
+Antigravity on `exec`, `protocol` and `pty`. This applies to `new`, `adopt`
+and the first `send` that adopts a saved conversation. Live messages to
+external sessions keep the permissions of the running client.
+
+Use `--permission-mode default` to leave the choice to the provider.
+For example, use it to preserve a read-only Codex profile. AGP's `auto`
+mode explicitly requests workspace-write, even with a read-only profile.
 
 ```sh
-agp new codex -n reviewer --permission-mode auto -p "Review the diff." --wait --json
-agp show reviewer --json
+agp new codex -n worker -p "Run the tests." --wait --json
+agp new codex -n reviewer --permission-mode default -p "Review the diff." --wait --json
+agp show worker --json
 agp overview --attention --managed --json
 ```
 
-Python and standalone MCP accept `permission_mode="auto"`. Same-provider
-children inherit the mode. Children using another provider start with its
-usual settings. Injected agents cannot choose a mode. Omit the option to
-preserve existing launch behavior.
+Python and standalone MCP accept `permission_mode="auto"` or
+`permission_mode="default"`. AGP saves the choice across restarts.
+Same-provider children inherit the mode. Cross-provider children start
+with `auto`. Injected agents cannot change the mode. Older managed
+sessions without a saved mode use `auto` for their next turn.
 
-| Provider | What AGP requests |
+| Provider | What AGP requests in `auto` |
 | --- | --- |
 | Codex | [Auto review](https://learn.chatgpt.com/docs/sandboxing/auto-review) with workspace-write, on-request approvals and the `auto_review` reviewer. Local exec and PTY clients use `--approve-for-me`. |
 | Claude Code | [`--permission-mode auto`](https://code.claude.com/docs/en/permission-modes). Claude decides eligibility using its model, account and settings. |
@@ -142,9 +149,10 @@ complete successfully. Plain `wait` prints warnings to stderr.
 
 Automatic review can still deny actions. AGP never retries the prompt or
 switches to bypass when auto is unavailable. `agp providers --json` lists
-accepted `permission_modes` per backend. Check the actual turn to verify
-support in the installed CLI. An explicit `default` uses the normal Codex
-launch settings or requests the provider's default mode on Claude and agy.
+accepted `permission_modes` and `default_permission_mode` per backend.
+Check the actual turn to verify support in the installed CLI. With
+`--permission-mode default` AGP sends no mode override. The provider may
+still select auto if configured to do so. Separate tool grants still apply.
 
 ### Antigravity CLI
 
@@ -195,7 +203,7 @@ require an explicit grant to each child.
 
 | CLI | Python and standalone MCP | Effect |
 | --- | --- | --- |
-| `--permission-mode plan` | `permission_mode="plan"` | Select `default`, `plan`, `auto`, `workspace` (alias for `accept-edits`), `accept-edits` or `bypass`. Omit to use the CLI's configured mode. |
+| `--permission-mode plan` | `permission_mode="plan"` | In addition to `auto` and `default`, choose `plan`, `workspace` (alias for `accept-edits`), `accept-edits` or `bypass`. |
 | `--sandbox` | `sandbox=True` | Request the Antigravity terminal sandbox. |
 | `--allow-tool RULE`, `--deny-tool RULE` | `allowed_tools`, `disallowed_tools` | Repeatable permission rules, passed as arrays in Python and MCP. |
 | `--tool-permission strict` | `tool_permission="strict"` | Choose `request-review`, `strict`, `proceed-in-sandbox` or `always-proceed`. |
@@ -231,7 +239,7 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | Option | Effect |
 | --- | --- |
 | `--effort LEVEL` | Choose default reasoning effort. Override one managed `exec` or `protocol` turn with `send --effort`. The available levels depend on the model. |
-| `--permission-mode auto` | Request [automatic permission review](#automatic-permission-review) on `new` or `adopt`. Check `effective_permission_mode` on the turn. |
+| `--permission-mode default` | Use provider settings on `new` or `adopt`. Omit for [automatic permission review](#automatic-permission-review). Check `effective_permission_mode` on auto turns. |
 | `--instructions TEXT` | Append standing guidance to Codex developer instructions, Claude's system prompt or Antigravity workspace rules. The user's prompt stays separate. |
 | `--skill DIR` | Assign a [session skill](#assign-skills-to-one-session) by directory or `SKILL.md` path. Repeat for more skills. |
 | `--skill-mode native` | Use provider discovery (default). Choose `mcp` for AGP's text reader. |
@@ -1138,8 +1146,9 @@ CLI / Python / MCP  ── private FIFO ──▶  local daemon  ──▶  SQLi
 
 - **Codex protocol** uses [app-server](https://learn.chatgpt.com/docs/app-server)
   over stdio. The adapter starts or resumes a thread, sends the turn and
-  journals completed items. It asks for workspace-write with approval policy
-  `never` unless you request [automatic review](#automatic-permission-review).
+  journals completed items. By default it requests workspace-write with
+  [automatic review](#automatic-permission-review). With `--permission-mode default`
+  AGP omits sandbox, approval policy and reviewer overrides.
   The process-local [MCP configuration](https://developers.openai.com/codex/config-reference)
   sets `default_tools_approval_mode = "approve"` on the injected `agp`
   server and named servers with explicit tool approval. Interactive escalation

@@ -26,8 +26,10 @@ class AutoMode(PortTestCase):
             if key in (row := json.loads(line))
         ]
 
-    def test_auto_on_every_backend(self):
+    def test_auto_is_default_on_every_coding_backend(self):
         matrix = self.client.providers()
+        self.assertIsNone(matrix["echo"]["backends"]["exec"]["default_permission_mode"])
+        self.assertNotIn("permission_mode", self.client.create("echo"))
         for provider in ("codex", "claude", "agy"):
             for backend in ("protocol", "exec", "pty"):
                 with self.subTest(provider=provider, backend=backend):
@@ -35,10 +37,10 @@ class AutoMode(PortTestCase):
                     caps = matrix[provider]["backends"][backend]
                     self.assertIn("permission_mode", caps["session_options"])
                     self.assertIn("auto", caps["permission_modes"])
+                    self.assertEqual(caps["default_permission_mode"], "auto")
                     s = Session.create(
                         provider,
                         backend=backend,
-                        permission_mode="auto",
                         cwd=self.project,
                         prompt="hello",
                     )
@@ -63,16 +65,15 @@ class AutoMode(PortTestCase):
                         provider == "codex" and backend == "protocol"
                     )
                     expected = "auto" if confirmed else "unknown"
-                    for row in (s.info(), self.client.wait(s.id), self.client.list()[0]):
+                    for row in (s.info(), self.client.wait(s.id), self.client.list()[-1]):
                         self.assertEqual(row["permission_mode"], "auto")
                         self.assertEqual(row["effective_permission_mode"], expected)
                         self.assertNotIn("permission_fallback", row)
                     s.close()
 
     def test_codex_worker_reuse_compaction_and_restart(self):
-        row = invoke(
-            self.client, "new", {"provider": "codex", "prompt": "one", "permission_mode": "auto"}
-        )
+        row = invoke(self.client, "new", {"provider": "codex", "prompt": "one"})
+        self.assertEqual(row["permission_mode"], "auto")
         s = Session(row["id"])
         s.wait(timeout=6)
         s.send("two")
@@ -96,7 +97,8 @@ class AutoMode(PortTestCase):
 
     def test_claude_fallback_is_visible_and_resets_on_restart(self):
         os.environ["AGP_FIXTURE_CLAUDE_MODE"] = "default"
-        row = json.loads(cli("new", "claude", "--permission-mode", "auto", "-p", "one", "--json"))
+        row = json.loads(cli("new", "claude", "-p", "one", "--json"))
+        self.assertEqual(row["permission_mode"], "auto")
         sid = row["id"]
         result = self.client.wait(sid, timeout=6)
         shown = json.loads(cli("show", sid, "--json"))
@@ -153,7 +155,7 @@ class AutoMode(PortTestCase):
             root = Session.create(provider, permission_mode="auto")
             self.assertEqual(root.spawn(provider).info()["permission_mode"], "auto")
             other = "claude" if provider == "agy" else "agy"
-            self.assertNotIn("permission_mode", root.spawn(other).info())
+            self.assertEqual(root.spawn(other).info()["permission_mode"], "auto")
             with self.assertRaises(PortError):
                 root.spawn(other, permission_mode="auto")
             with self.assertRaises(PortError):
@@ -162,32 +164,71 @@ class AutoMode(PortTestCase):
                 invoke(
                     Client(parent=root.id), "new", {"provider": provider, "permission_mode": "auto"}
                 )
+        parent = Session.create("codex", permission_mode="default")
+        self.assertEqual(parent.spawn("codex").info()["permission_mode"], "default")
         with self.assertRaises(PortError):
-            Session.create("codex").spawn("codex", permission_mode="auto")
+            parent.spawn("codex", permission_mode="auto")
 
-    def test_omitting_mode_preserves_launch_defaults(self):
-        codex = Session.create("codex", prompt="hi")
-        codex.wait(timeout=6)
-        params = self.recorded("start")[0]["params"]
-        self.assertEqual(params["approvalPolicy"], "never")
-        self.assertNotIn("approvalsReviewer", params)
-        self.assertNotIn("effective_permission_mode", codex.info())
-        for provider in ("codex", "claude"):
-            s = Session.create(provider, backend="exec", prompt="hi")
-            s.wait(timeout=6)
-            self.assertNotIn("permission_mode", s.info())
-            args = self.recorded("argv")[-1]
-            self.assertNotIn("--permission-mode", args)
-            self.assertNotIn("--approve-for-me", args)
-            if provider == "codex":
-                self.assertIn("never", args)
-                self.assertIn("workspace-write", args)
+    def test_explicit_default_leaves_provider_settings_alone(self):
+        for provider in ("codex", "claude", "agy"):
+            for backend in ("protocol", "exec", "pty"):
+                with self.subTest(provider=provider, backend=backend):
+                    self.trace.write_text("")
+                    s = Session.create(
+                        provider,
+                        backend=backend,
+                        permission_mode="default",
+                        cwd=self.project,
+                        prompt="hi",
+                    )
+                    s.wait(timeout=8)
+                    for row in (s.info(), self.client.wait(s.id), self.client.list()[0]):
+                        self.assertEqual(row["permission_mode"], "default")
+                        self.assertNotIn("effective_permission_mode", row)
+                        self.assertNotIn("permission_fallback", row)
+                    args = self.recorded("argv")[-1]
+                    self.assertTrue(
+                        {
+                            "--permission-mode",
+                            "--mode",
+                            "--approve-for-me",
+                            "-a",
+                            "--sandbox",
+                            "--dangerously-skip-permissions",
+                        }.isdisjoint(args)
+                    )
+                    if provider == "agy":
+                        self.assertNotIn("agentMode", self.recorded("settings")[-1])
+                    if provider == "codex" and backend == "protocol":
+                        params = self.recorded("start")[0]["params"]
+                        self.assertTrue(
+                            {"approvalPolicy", "approvalsReviewer", "sandbox"}.isdisjoint(params)
+                        )
+                    s.close()
+
+    def test_opt_out_survives_restart_and_compaction(self):
+        row = json.loads(cli("new", "codex", "--permission-mode", "default", "--json"))
+        s = Session(row["id"])
+        self.assertEqual(self.client.list()[0]["permission_mode"], "default")
+        s.send("one")
+        s.wait(timeout=6)
+        self.stop()
+        s.compact()
+        s.wait(timeout=6)
+        self.assertEqual(s.info()["permission_mode"], "default")
+        starts = self.recorded("start")
+        self.assertEqual([start["method"] for start in starts], ["thread/start", "thread/resume"])
+        for start in starts:
+            self.assertTrue(
+                {"approvalPolicy", "approvalsReviewer", "sandbox"}.isdisjoint(start["params"])
+            )
 
 
 class AdoptAuto(NativeCase):
     def test_adopt_mode_and_existing_owner(self):
         ref = "claude:" + CLAUDE
-        row = json.loads(cli("adopt", ref, "--permission-mode", "auto", "--json"))
+        row = json.loads(cli("adopt", ref, "--json"))
+        self.assertEqual(row["permission_mode"], "auto")
         s = Session.adopt(ref, permission_mode="auto")
         self.assertEqual(row["id"], s.id)
         s.send("hello")
@@ -200,10 +241,11 @@ class AdoptAuto(NativeCase):
         row = invoke(
             self.client,
             "adopt",
-            {"session": "codex:" + CODEX, "permission_mode": "auto"},
+            {"session": "codex:" + CODEX, "permission_mode": "default"},
             native=True,
         )
-        self.assertEqual(row["permission_mode"], "auto")
+        self.assertEqual(row["permission_mode"], "default")
+        self.assertEqual(self.client.adopt("codex:" + CODEX)["permission_mode"], "default")
 
     def test_codex_rollout_cannot_confirm_using_an_older_turn(self):
         row = {

@@ -110,9 +110,7 @@ def command(session, spec, server, hint, effort, prompt):
     mode = session.get("permission_mode")
     if mode == "bypass":
         argv.append("--dangerously-skip-permissions")
-    elif mode == "default":
-        settings["agentMode"] = ""
-    elif mode:
+    elif mode and mode != "default":
         argv.extend(["--mode", "accept-edits" if mode == "workspace" else mode])
     if session.get("sandbox"):
         argv.append("--sandbox")

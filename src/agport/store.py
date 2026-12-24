@@ -5,7 +5,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .common import DEFAULT_BACKENDS, PortError, select_backend
+from .adapters import ADAPTERS
+from .common import DEFAULT_BACKENDS, DEFAULT_PERMISSION_MODE, PortError, select_backend
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -64,6 +65,22 @@ def decode(row):
     return result
 
 
+def session_record(row, settings=None):
+    result = decode(row)
+    if settings:
+        result.update(settings)
+    # Keep instructions and schemas out of lists even for idle sessions.
+    saved = result.pop("settings", None)
+    if saved and (mode := json.loads(saved).get("permission_mode")):
+        result["permission_mode"] = mode
+    if result["provider"] in ADAPTERS and result["closed"] is None:
+        # Older sessions may have no saved mode. Leave historical turn records intact.
+        result.setdefault("permission_mode", DEFAULT_PERMISSION_MODE)
+    if result.get("permission_mode") == "auto":
+        result.setdefault("effective_permission_mode", "unknown")
+    return result
+
+
 class Store:
     def __init__(self, path: Path):
         self.db = sqlite3.connect(path)
@@ -111,31 +128,17 @@ class Store:
         if settings.get("skills"):
             # Older assignments granted access to the text reader only.
             settings.setdefault("skill_mode", "mcp")
-        result = {**decode(row), **settings}
-        if result.get("permission_mode") == "auto":
-            result.setdefault("effective_permission_mode", "unknown")
-        return result
+        return session_record(row, settings)
 
     def sessions(self, include_closed=False):
         sql = (
             f"SELECT s.*, opt.settings FROM ({SUMMARY}) AS s "
-            # Turns include their requested mode. Only idle sessions and legacy
-            # Antigravity rows need the full settings object to recover it.
-            "LEFT JOIN session_options opt ON opt.session=s.id AND "
-            "(s.operation IS NULL OR (s.provider='agy' AND s.permissions IS NULL))"
+            # The latest turn already includes the requested mode on new journals.
+            "LEFT JOIN session_options opt ON opt.session=s.id AND s.permissions IS NULL"
         )
         if not include_closed:
             sql += " WHERE closed IS NULL"
-        rows = []
-        for record in self.db.execute(sql + " ORDER BY created"):
-            row = decode(record)
-            settings = row.pop("settings")
-            if settings and (mode := json.loads(settings).get("permission_mode")):
-                row["permission_mode"] = mode
-                if mode == "auto":
-                    row.setdefault("effective_permission_mode", "unknown")
-            rows.append(row)
-        return rows
+        return [session_record(row) for row in self.db.execute(sql + " ORDER BY created")]
 
     def key_references(self):
         for row in self.db.execute("SELECT settings FROM session_options"):
@@ -163,6 +166,9 @@ class Store:
         options=None,
     ):
         backend = select_backend(provider, backend)
+        # Pin the choice at registration for new, adopted and implicitly adopted sessions.
+        if provider in ADAPTERS:
+            options = {"permission_mode": DEFAULT_PERMISSION_MODE, **(options or {})}
         with self.db:
             self.db.execute(
                 "INSERT INTO sessions(id,name,parent,provider,model,cwd,branch,created,native_id,backend) "

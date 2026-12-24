@@ -95,8 +95,8 @@ def claude_command(session, spec, server, hint, effort):
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
     argv = ["claude", *spec.argv]
-    if mode := session.get("permission_mode"):
-        argv.extend(["--permission-mode", mode])
+    if session.get("permission_mode") == "auto":
+        argv.extend(["--permission-mode", "auto"])
     if backend == "exec":
         argv.append("-p")
     if backend == "protocol":
@@ -194,10 +194,6 @@ def codex_command(session, spec, server, effort, schema_path):
                     'sandbox_mode="workspace-write"',
                 ]
             )
-        elif backend == "exec":
-            overrides.extend(
-                ["-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"']
-            )
         if directories:
             overrides.extend(
                 [
@@ -215,12 +211,9 @@ def codex_command(session, spec, server, effort, schema_path):
                 argv.extend(["--effort", effort])
     else:
         argv = ["codex", *overrides]
-        if backend == "exec" and not auto:
-            argv.extend(["-a", "never", "exec", "--json", "--sandbox", "workspace-write"])
-        else:
-            argv.extend(["exec", "--json"] if backend == "exec" else ["--no-daemon"])
-            if auto:
-                argv.append("--approve-for-me")
+        argv.extend(["exec", "--json"] if backend == "exec" else ["--no-daemon"])
+        if auto:
+            argv.append("--approve-for-me")
         for directory in directories:
             argv.extend(["--add-dir", directory])
     if session["model"]:
@@ -498,13 +491,13 @@ class Codex:
 
     async def start(self, session):
         await self.initialize(session)
-        params = {
-            "cwd": session["cwd"],
-            "sandbox": "workspace-write",
-            "approvalPolicy": "never",
-        }
+        params = {"cwd": session["cwd"]}
         if session.get("permission_mode") == "auto":
-            params.update(approvalPolicy="on-request", approvalsReviewer="auto_review")
+            params.update(
+                sandbox="workspace-write",
+                approvalPolicy="on-request",
+                approvalsReviewer="auto_review",
+            )
         if session["model"]:
             params["model"] = session["model"]
         if session.get("instructions") or session.get("add_dirs"):

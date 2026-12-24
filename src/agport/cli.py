@@ -186,7 +186,7 @@ def parser():
         p.add_argument("--backend", choices=BACKENDS, help="execution mode for this session")
         p.add_argument(
             "--permission-mode",
-            help="default or auto (provider-native review). agy also supports workspace, accept-edits, plan and bypass",
+            help="auto (automatic review, used when omitted) or default (provider settings). agy also supports workspace, accept-edits, plan and bypass",
         )
         p.add_argument(
             "--mcp",

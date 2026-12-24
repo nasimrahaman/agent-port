@@ -11,6 +11,7 @@ from .adapters import ADAPTERS
 PROVIDERS = (*ADAPTERS, "echo")
 BACKENDS = adapters.BACKENDS
 DEFAULT_BACKENDS = {name: adapter.default for name, adapter in ADAPTERS.items()} | {"echo": "exec"}
+DEFAULT_PERMISSION_MODE = "auto"
 EFFORTS = {name: adapter.efforts for name, adapter in ADAPTERS.items()}
 MAX_FRAME = 16 * 1024 * 1024
 LONG_POLL = 15
@@ -81,6 +82,9 @@ def capabilities():
                     "permission_modes": list(ADAPTERS[provider].permission_modes)
                     if provider in ADAPTERS
                     else [],
+                    "default_permission_mode": DEFAULT_PERMISSION_MODE
+                    if provider in ADAPTERS
+                    else None,
                     "effort_levels": list(EFFORTS.get(provider, ())),
                     "turn_effort": provider in EFFORTS and backend != "pty",
                     "context": provider != "echo",
