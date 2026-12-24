@@ -6,8 +6,9 @@ import os
 import sys
 
 from . import __version__
+from .adapters import ADAPTERS, BACKENDS
 from .client import Client
-from .common import BACKENDS, LONG_POLL, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
+from .common import LONG_POLL, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
 from .prime import TOPICS, guide
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -182,7 +183,7 @@ NATIVE_TOOLS = {
     "discover": (
         "List open external sessions. Set all for saved conversations.",
         [],
-        {"provider": {"type": "string", "enum": ["claude", "codex"]}, "all": BOOL},
+        {"provider": {"type": "string", "enum": list(ADAPTERS)}, "all": BOOL},
     ),
     "inspect": (
         "Read a native session's visible messages. Use cursor as after to continue.",
@@ -224,7 +225,7 @@ def catalog(client, *, native=False):
             fields = {**fields, "managed": {**BOOL, "description": "Only search AGP journals"}}
         if name == "send" and native and not client.parent:
             description = (
-                "Send to a managed session or auto-adopt a saved claude:ID or codex:ID. "
+                "Send to a managed session or auto-adopt a saved claude:ID, codex:ID or agy:ID. "
                 "Managed sends return id and turn. Live Codex returns action and turn_id. "
                 "Claude inbox posts are unconfirmed. Inspect before retrying."
             )
@@ -247,6 +248,15 @@ def catalog(client, *, native=False):
                     "description": "Daemon environment variable name, never a key value.",
                 },
                 "api_key_file": {**TEXT, "description": "Path to a private API key file."},
+                "permission_mode": TEXT,
+                "sandbox": BOOL,
+                "allowed_tools": {"type": "array", "items": TEXT},
+                "disallowed_tools": {"type": "array", "items": TEXT},
+                "tool_permission": TEXT,
+                "mcp_config": {
+                    **TEXT,
+                    "description": "Path to a private Antigravity MCP config file.",
+                },
             }
         result.append(
             {

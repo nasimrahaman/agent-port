@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS events (
     at REAL NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS history ON events(session, seq);
+CREATE INDEX IF NOT EXISTS turn_usage ON events(session, turn, seq) WHERE kind='usage';
 CREATE VIEW IF NOT EXISTS overview AS
     SELECT s.*, coalesce(t.turn, 0) AS turn,
       CASE WHEN s.closed IS NOT NULL THEN 'closed'
@@ -103,10 +104,20 @@ class Store:
         return {**decode(row), **json.loads(options[0])} if options else decode(row)
 
     def sessions(self, include_closed=False):
-        sql = SUMMARY
+        sql = (
+            f"SELECT s.*, opt.settings FROM ({SUMMARY}) AS s "
+            "LEFT JOIN session_options opt ON s.provider='agy' AND opt.session=s.id"
+        )
         if not include_closed:
             sql += " WHERE closed IS NULL"
-        return [decode(row) for row in self.db.execute(sql + " ORDER BY created")]
+        rows = []
+        for record in self.db.execute(sql + " ORDER BY created"):
+            row = decode(record)
+            settings = row.pop("settings")
+            if settings and (mode := json.loads(settings).get("permission_mode")):
+                row["permission_mode"] = mode
+            rows.append(row)
+        return rows
 
     def key_references(self):
         for row in self.db.execute("SELECT settings FROM session_options"):
@@ -168,6 +179,13 @@ class Store:
             is not None
         )
 
+    def usage_totals(self, sid):
+        row = self.db.execute(
+            "SELECT text FROM events WHERE session=? AND kind='usage' ORDER BY seq DESC LIMIT 1",
+            (sid,),
+        ).fetchone()
+        return json.loads(row[0]).get("cumulative", {}) if row else {}
+
     def effort_default(self, sid):
         row = self.db.execute(
             "SELECT text FROM events WHERE session=? AND kind='effort_default' "
@@ -213,11 +231,18 @@ class Store:
 
     def turn(self, sid, number):
         row = self.db.execute(
-            "SELECT * FROM turns WHERE session=? AND turn=?", (sid, number)
+            "SELECT t.*, (SELECT text FROM events WHERE session=t.session AND turn=t.turn "
+            "AND kind='usage' ORDER BY seq DESC LIMIT 1) AS usage "
+            "FROM turns t WHERE session=? AND turn=?",
+            (sid, number),
         ).fetchone()
         if not row:
             raise PortError(f"No turn {number} in {sid}")
-        return decode(row)
+        result = decode(row)
+        if usage := result.pop("usage"):
+            result["usage"] = json.loads(usage)
+            result["usage"].pop("cumulative", None)
+        return result
 
     def brief(self, sid, number):
         """Read only previews and signals from one turn, newest event first."""

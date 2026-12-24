@@ -5,13 +5,13 @@ import os
 import shutil
 from pathlib import Path
 
-PROVIDERS = ("codex", "claude", "echo")
-BACKENDS = ("exec", "protocol", "pty")
-DEFAULT_BACKENDS = {"codex": "protocol", "claude": "exec", "echo": "exec"}
-EFFORTS = {
-    "codex": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
-    "claude": ("low", "medium", "high", "xhigh", "max"),
-}
+from . import adapters
+from .adapters import ADAPTERS
+
+PROVIDERS = (*ADAPTERS, "echo")
+BACKENDS = adapters.BACKENDS
+DEFAULT_BACKENDS = {name: adapter.default for name, adapter in ADAPTERS.items()} | {"echo": "exec"}
+EFFORTS = {name: adapter.efforts for name, adapter in ADAPTERS.items()}
 MAX_FRAME = 16 * 1024 * 1024
 LONG_POLL = 15
 REPORT_STATES = ("working", "blocked", "needs-input", "done")
@@ -22,12 +22,20 @@ class PortError(Exception):
     """An operation rejected by agent-port."""
 
 
+class ProviderInterrupted(PortError):
+    """A provider reported that the turn was cancelled."""
+
+
+def backends(provider):
+    return ADAPTERS[provider].backends if provider in ADAPTERS else ("exec",)
+
+
 def select_backend(provider, backend=None):
     if provider not in PROVIDERS:
         raise PortError(f"Unknown provider. Choose from {', '.join(PROVIDERS)}")
     if backend is None:
         return DEFAULT_BACKENDS[provider]
-    if backend not in BACKENDS or (provider == "echo" and backend != "exec"):
+    if backend not in backends(provider):
         raise PortError(f"Unsupported backend {backend!r} for {provider}")
     return backend
 
@@ -47,6 +55,7 @@ def session_options(provider, backend):
                 "allow_endpoints",
             ]
         )
+        options.extend(ADAPTERS[provider].options)
         if backend != "pty":
             options.append("output_schema")
     return options
@@ -56,7 +65,7 @@ def capabilities():
     return {
         provider: {
             "default": DEFAULT_BACKENDS[provider],
-            "installed": provider == "echo" or shutil.which(provider) is not None,
+            "installed": provider == "echo" or shutil.which(ADAPTERS[provider].binary) is not None,
             "backends": {
                 backend: {
                     "persistent": backend != "exec",
@@ -68,10 +77,12 @@ def capabilities():
                     "effort_levels": list(EFFORTS.get(provider, ())),
                     "turn_effort": provider in EFFORTS and backend != "pty",
                     "context": provider != "echo",
-                    "compact": provider != "echo" and backend != "pty",
+                    "compact": provider in ADAPTERS
+                    and ADAPTERS[provider].compact
+                    and backend != "pty",
                     "compact_instructions": provider == "claude" and backend != "pty",
                 }
-                for backend in (BACKENDS if provider != "echo" else ("exec",))
+                for backend in backends(provider)
             },
         }
         for provider in PROVIDERS

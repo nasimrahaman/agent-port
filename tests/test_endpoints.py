@@ -340,7 +340,6 @@ api_key_env = "MY_KEY"
         self.assert_private(s.info())
 
     def test_agy_endpoint_contract(self):
-        # The provider adapter itself is tracked separately in #6.
         os.environ["GOOGLE_API_KEY"] = OTHER
         write(
             self.config,

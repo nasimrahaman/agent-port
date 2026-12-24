@@ -13,10 +13,11 @@ try:
 except ImportError:  # Python 3.10
     import tomli as tomllib
 
+from .adapters import ADAPTERS
 from .common import PortError, home
 
-KEYS = {"claude": "ANTHROPIC_API_KEY", "codex": "OPENAI_API_KEY", "agy": "GEMINI_API_KEY"}
-URLS = {"claude": "ANTHROPIC_BASE_URL", "codex": "OPENAI_BASE_URL", "agy": "GOOGLE_GEMINI_BASE_URL"}
+KEYS = {name: adapter.api_key for name, adapter in ADAPTERS.items()}
+URLS = {name: adapter.base_url for name, adapter in ADAPTERS.items()}
 DIRECT = {"base_url", "api_key_env", "api_key_file"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,254}")
@@ -177,7 +178,7 @@ def select(config, provider, options, parent):
         for grant in grants:
             target, _, name = grant.rpartition(":")
             target = target or provider
-            if target not in ("codex", "claude"):
+            if target not in ADAPTERS:
                 raise PortError("Unsupported endpoint grant provider")
             if parent and f"{target}:{name}" not in parent.get("allow_endpoints", []):
                 raise PortError("Cannot extend parent endpoint grants")
@@ -228,6 +229,8 @@ def codex_args(url, headers):
 def resolve(provider, profile, env):
     """Translate a validated profile to provider-native settings, without changing os.environ."""
     key_var, url_var = KEYS[provider], URLS[provider]
+    if provider == "agy":
+        env.pop("GOOGLE_API_KEY", None)
     if profile is None:
         # Preserve native logins unless an API key or gateway was configured.
         token = provider == "claude" and bool(os.getenv("ANTHROPIC_AUTH_TOKEN"))
@@ -254,7 +257,7 @@ def resolve(provider, profile, env):
         for field in ("quota_project", "location"):
             if field in profile:
                 env["GOOGLE_CLOUD_" + field.upper()] = profile[field]
-        return Endpoint(env, [], (), hostname, "unknown")
+        return Endpoint(env, [], (), hostname, "adc")
     if "api_key_file" in profile:
         value = (private_file(profile["api_key_file"]) or "").strip()
     else:

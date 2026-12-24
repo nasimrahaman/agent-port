@@ -69,6 +69,12 @@ class Client:
         api_key_env=None,
         api_key_file=None,
         allow_endpoints=None,
+        permission_mode=None,
+        sandbox=None,
+        allowed_tools=None,
+        disallowed_tools=None,
+        tool_permission=None,
+        mcp_config=None,
     ):
         if cwd is not None or not self.parent:
             cwd = str(Path(cwd or ".").expanduser().resolve())
@@ -82,7 +88,17 @@ class Client:
             if not isinstance(api_key_file, (str, os.PathLike)) or not api_key_file:
                 raise PortError("Expected an API key file path")
             api_key_file = str(Path(api_key_file).expanduser().absolute())
+        if mcp_config is not None:
+            if not isinstance(mcp_config, (str, os.PathLike)) or not mcp_config:
+                raise PortError("Expected an MCP config file path")
+            mcp_config = str(Path(mcp_config).expanduser().absolute())
         options = {
+            "permission_mode": permission_mode,
+            "sandbox": sandbox,
+            "allowed_tools": allowed_tools,
+            "disallowed_tools": disallowed_tools,
+            "tool_permission": tool_permission,
+            "mcp_config": mcp_config,
             "endpoint": endpoint,
             "base_url": base_url,
             "api_key_env": api_key_env,

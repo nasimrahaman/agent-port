@@ -65,6 +65,10 @@ async def validate_options(provider, backend, parent, child_limit, options):
     unsupported = options.keys() - set(session_options(provider, backend))
     if unsupported:
         raise PortError(f"{provider}/{backend} does not support {', '.join(sorted(unsupported))}")
+    if provider == "agy":
+        from .agy import validate
+
+        validate(options, parent)
     if "effort" in options:
         check_effort(provider, options["effort"])
     instructions = options.get("instructions")

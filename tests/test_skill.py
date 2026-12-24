@@ -53,12 +53,14 @@ class SkillCommands(unittest.TestCase):
     def test_detect_install_repeat_and_remove(self):
         codex = self.executable("codex")
         claude = self.executable("claude")
+        agy = self.executable("agy")
+        agy_skill = self.home / ".gemini/config/skills/agent-port"
         rows = self.run_skill("status")
-        self.assertEqual(set(rows), {"codex", "claude"})
+        self.assertEqual(set(rows), {"codex", "claude", "agy"})
         self.assertTrue(all(r["status"] == "missing" for r in rows.values()))
         self.assertEqual(list(self.home.iterdir()), [])
         rows = self.run_skill("install")
-        for name, path in (("codex", self.codex), ("claude", self.claude)):
+        for name, path in (("codex", self.codex), ("claude", self.claude), ("agy", agy_skill)):
             self.assertTrue(rows[name]["detected"] and rows[name]["changed"])
             self.assertEqual(rows[name]["status"], "installed")
             self.assertEqual(rows[name]["path"], str(path))
@@ -66,10 +68,11 @@ class SkillCommands(unittest.TestCase):
             self.assertEqual(path.resolve(), self.bundle)
             self.assertTrue((path / "SKILL.md").is_file())
             self.assertTrue((path / "references/commands.md").is_file())
-        self.assertEqual(cli("skill", "install").count("already installed"), 2)
+        self.assertEqual(cli("skill", "install").count("already installed"), 3)
         self.assertFalse(any(r["changed"] for r in self.run_skill("install").values()))
         codex.unlink()
         claude.unlink()
+        agy.unlink()
         rows = self.run_skill("status")
         self.assertTrue(
             all(not r["detected"] and r["status"] == "installed" for r in rows.values())
@@ -79,6 +82,7 @@ class SkillCommands(unittest.TestCase):
         self.assertTrue(self.claude.is_symlink())
         self.assertTrue(self.run_skill("uninstall")["claude"]["changed"])
         self.assertFalse(self.claude.is_symlink())
+        self.assertFalse(agy_skill.is_symlink())
         self.assertFalse(any(r["changed"] for r in self.run_skill("uninstall").values()))
         self.assertTrue((self.bundle / "SKILL.md").is_file())
 
@@ -114,6 +118,9 @@ class SkillCommands(unittest.TestCase):
         self.claude.write_text("unrelated")
         self.executable("codex")
         self.executable("claude")
+        self.executable("agy")
+        agy = self.home / ".gemini/config/skills/agent-port"
+        agy.mkdir(parents=True)
         for action in ("install", "uninstall"):
             rows = self.run_skill(action, code=1)
             self.assertTrue(
@@ -121,6 +128,7 @@ class SkillCommands(unittest.TestCase):
             )
             self.assertEqual(marker.read_text(), "custom")
             self.assertEqual(self.claude.read_text(), "unrelated")
+            self.assertTrue(agy.is_dir())
 
     def test_other_and_broken_symlinks_are_preserved(self):
         self.executable("codex")

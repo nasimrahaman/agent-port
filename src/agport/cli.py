@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .adapters import ADAPTERS
 from .client import Client, NativeWaitTimeout, Session
 from .common import BACKENDS, OVERVIEW_BYTES, PROVIDERS, REPORT_STATES, PortError
 from .context import describe as describe_context
@@ -38,7 +39,7 @@ def parser():
         "provider",
         nargs="?",
         choices=SKILL_PROVIDERS,
-        help="default: install for CLIs on PATH, check or uninstall for both providers",
+        help="default: install for CLIs on PATH, check or uninstall for supported providers",
     )
     command("providers", "list managed backends and capabilities").add_argument(
         "--check",
@@ -69,6 +70,21 @@ def parser():
         help="grant children a named profile (repeatable)",
     )
     new.add_argument("--effort", help="default reasoning effort, subject to model support")
+    new.add_argument(
+        "--permission-mode",
+        help="agy execution mode (default, workspace, accept-edits, auto, plan, bypass)",
+    )
+    new.add_argument(
+        "--sandbox", action="store_true", default=None, help="enable agy terminal sandbox"
+    )
+    new.add_argument(
+        "--allow-tool", dest="allowed_tools", action="append", help="agy permission allow rule"
+    )
+    new.add_argument(
+        "--deny-tool", dest="disallowed_tools", action="append", help="agy permission deny rule"
+    )
+    new.add_argument("--tool-permission", help="agy toolPermission preset")
+    new.add_argument("--mcp-config", metavar="FILE", help="private agy MCP configuration file")
     new.add_argument("--instructions", help="persistent instructions to append for this session")
     new.add_argument("--output-schema", metavar="FILE", help="JSON Schema file for every answer")
     new.add_argument(
@@ -91,7 +107,8 @@ def parser():
     new.add_argument("-p", "--prompt", help="initial prompt, or - for stdin")
     send = command("send", "send to a managed, saved or live session")
     send.add_argument(
-        "session", help="managed ID or name, claude:ID or codex:ID (saved sessions are adopted)"
+        "session",
+        help="managed ID or name, claude:ID, codex:ID or agy:ID (saved sessions are adopted)",
     )
     send.add_argument("prompt", help="message, or - for stdin")
     send.add_argument("--effort", help="override effort for this managed exec or protocol turn")
@@ -108,7 +125,7 @@ def parser():
     target.add_argument("--turn", type=int, help="managed turn number (default current or latest)")
     target.add_argument("--turn-id", help="pin a specific native Codex turn")
     target.add_argument("--next", action="store_true", help="wait for a new native completion")
-    wait.add_argument("--after", type=int, help="wait from a native transcript byte cursor")
+    wait.add_argument("--after", type=int, help="wait from a native transcript cursor")
     for p in (new, send, compact, wait):
         if p != wait:
             p.add_argument(
@@ -117,7 +134,7 @@ def parser():
         p.add_argument(
             "-t", "--timeout", type=float, help="wait deadline in seconds, leaves turn running"
         )
-    ls = command("ls", "list open managed and external Claude Code and Codex sessions")
+    ls = command("ls", "list open managed and external sessions")
     ls.add_argument("--managed", action="store_true", help="only show sessions managed by agp")
     ls.add_argument("-a", "--all", action="store_true", help="also include closed managed sessions")
     overview = command("overview", "summarize visible session progress, attention first")
@@ -155,15 +172,17 @@ def parser():
     search.add_argument(
         "-n", "--limit", type=int, default=20, help="result count, 1–100 (default 20)"
     )
-    discover = command("discover", "list local Claude Code and Codex sessions outside agp")
-    discover.add_argument("--provider", choices=("claude", "codex"))
+    discover = command(
+        "discover", "list local Claude Code, Codex and Antigravity sessions outside agp"
+    )
+    discover.add_argument("--provider", choices=tuple(ADAPTERS))
     discover.add_argument("-a", "--all", action="store_true", help="also show saved conversations")
     inspect = command("inspect", "read a native transcript without resuming it", True)
     inspect.add_argument(
         "-f", "--follow", action="store_true", help="follow new records until Ctrl-C"
     )
     inspect.add_argument("--limit", type=int, default=30)
-    inspect.add_argument("--after", type=int, help="byte cursor from a previous page")
+    inspect.add_argument("--after", type=int, help="cursor from a previous page")
     adopt = command("adopt", "manage a released native session using its existing context", True)
     adopt.add_argument("-n", "--name")
     for p in (new, adopt):
@@ -250,6 +269,8 @@ def provider_results(rows, check, as_json):
             version, login = "built-in", "n/a"
         if info.get("auth_mode") == "api_key":
             login = "API key"
+        elif info.get("auth_mode") == "adc":
+            login = "ADC"
         ready = "yes" if info["ready"] else info["reason"] or "no"
         endpoint = " / " + info["endpoint"] if info.get("endpoint") else ""
         print(
@@ -477,6 +498,12 @@ def execute(a):
                     api_key_env=a.api_key_env,
                     api_key_file=a.api_key_file,
                     allow_endpoints=a.allow_endpoints,
+                    permission_mode=a.permission_mode,
+                    sandbox=a.sandbox,
+                    allowed_tools=a.allowed_tools,
+                    disallowed_tools=a.disallowed_tools,
+                    tool_permission=a.tool_permission,
+                    mcp_config=a.mcp_config,
                     prompt=prompt,
                     worktree=a.worktree,
                     backend=a.backend,

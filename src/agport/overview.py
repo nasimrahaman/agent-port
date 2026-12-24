@@ -47,7 +47,7 @@ def managed_summary(store, row):
         "state": row["status"],
         "basis": "turn",
     }
-    for field in ("name", "parent", "context", "operation"):
+    for field in ("name", "parent", "context", "operation", "permission_mode"):
         if row.get(field):
             result[field] = row[field]
     if not number:
@@ -92,6 +92,21 @@ def managed_summary(store, row):
 
 def read_tail(item, result):
     """Look only at complete records in a bounded window, including Codex lifecycle events."""
+    if item.provider == "agy":
+        try:
+            page = native.inspect(item, limit=20)
+        except PortError:
+            result["history"] = "unavailable"
+            return
+        if usage := context.transcript(item):
+            result["context"] = usage
+        for event in page["events"]:
+            if event["kind"] == "prompt":
+                result["prompt"] = preview(event["text"])
+                result.pop("latest", None)
+            else:
+                result["latest"] = {"kind": event["kind"], "text": preview(event["text"])}
+        return
     window, truncated = context.tail(item)
     if window is None:
         result["history"] = "unavailable"

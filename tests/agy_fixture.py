@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Offline Antigravity 1.6 double. Use a single conversation across processes."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("1.6.4")
+    sys.exit(0)
+if args == ["login", "--status"]:
+    print("private-login-details")
+    sys.exit(int(os.environ.get("AGP_AGY_STATUS", "0")))
+
+
+def option(flag):
+    return args[args.index(flag) + 1] if flag in args else None
+
+
+def emit(kind, **data):
+    print(json.dumps({"event": kind, kind: data}), flush=True)
+
+
+def delegate(provider):
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "new", "arguments": {"provider": provider, "prompt": "child"}},
+    }
+    response = subprocess.check_output(
+        [server["command"], *server["args"]], text=True, input=json.dumps(request) + "\n", timeout=6
+    )
+    return json.loads(json.loads(response)["result"]["content"][0]["text"])["id"]
+
+
+assert "--no-server" in args and "--disable-slash-commands" in args
+assert option("--output-format") == "stream-json"
+streaming = option("--input-format") == "stream-json"
+assert streaming == ("-p" not in args)
+settings = json.loads(option("--settings"))
+workspace = Path(args[-1])
+cfg = workspace / ".agents"
+servers = json.loads((cfg / "mcp_config.json").read_text())["mcpServers"]
+server = servers["agp"]
+assert server["args"][-1] == os.environ["AGP_PARENT"]
+assert "mcp(agp/*)" in settings["permissions"]["allow"]
+native = option("--conversation") or "91d62cfd-0c1a-4258-afed-" + os.environ["AGP_PARENT"]
+state = Path.home() / native
+n = int(state.read_text()) if state.exists() else 0
+if path := os.getenv("AGP_AGY_TRACE"):
+    with open(path, "a") as out:
+        print(
+            json.dumps(
+                {
+                    "argv": args,
+                    "instructions": (cfg / "rules/agent-port.md").read_text(),
+                    "servers": list(servers),
+                    "settings": settings,
+                    "key": os.getenv("GEMINI_API_KEY") == "secret-agy-456",
+                    "url": os.getenv("GOOGLE_GEMINI_BASE_URL"),
+                    "adc": os.getenv("AGY_ADC_AUTH"),
+                    "leaked": "MY_KEY" in os.environ or "GOOGLE_API_KEY" in os.environ,
+                }
+            ),
+            file=out,
+        )
+emit(
+    "init",
+    model=option("--model"),
+    cwd=os.getcwd(),
+    permission_mode="request-review",
+    tools=["run_command"],
+)
+while True:
+    if streaming:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        request = json.loads(line)
+        assert request["event"] == "user"
+        prompt = request["message"]["content"]
+    else:
+        prompt = option("-p")
+
+    def step(kind, index, state, **data):
+        emit(
+            "step_update",
+            conversation_id=native,
+            step_index=index,
+            state=state,
+            step_type=kind,
+            **data,
+        )
+
+    step("user_input", n * 4, "DONE")
+    if prompt == "sleep":
+        time.sleep(60)
+    if prompt == "malformed":
+        print("not-json", flush=True)
+        sys.exit(1)
+    if prompt == "soft-deny":
+        print(
+            'agy: a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied.',
+            file=sys.stderr,
+            flush=True,
+        )
+        print("unrelated log line" * 300, file=sys.stderr, flush=True)
+    if prompt == "tool":
+        emit("result", status="WAITING")
+        emit("result", status="RUNNING")
+        for state_name in ("ACTIVE", "DONE"):
+            step(
+                "tool",
+                n * 4 + 1,
+                state_name,
+                tool_info={
+                    "name": "run_command",
+                    "parameters": {"secret": "do-not-journal"},
+                    "output": "do-not-journal",
+                },
+            )
+    n += 1
+    state.write_text(str(n))
+    answer = f"{n}:{prompt}"
+    if prompt.startswith("delegate "):
+        answer = delegate(prompt.split()[1])
+    if prompt == "echo-key":
+        answer = os.environ["GEMINI_API_KEY"]
+    usage = {
+        "input_tokens": 11,
+        "output_tokens": 4,
+        "thinking_tokens": 2,
+        "cache_read_tokens": 3,
+        "total_tokens": 17,
+    }
+    step("agent_response", n * 4 - 1, "ACTIVE", text_delta=answer[:2])
+    step("agent_response", n * 4 - 1, "DONE", text_delta=answer[2:], usage=usage)
+    extra = {}
+    if "--json-schema" in args:
+        extra["structured_output"] = {"ok": True}
+    status = prompt if prompt in ("ERROR", "INVALID", "CANCELED", "INTERRUPTED") else "SUCCESS"
+    emit(
+        "result",
+        conversation_id=native,
+        response=answer,
+        status=status,
+        num_turns=n,
+        duration_seconds=n * 0.25,
+        usage={k: v * n for k, v in usage.items()},
+        **extra,
+    )
+    if not streaming:
+        break

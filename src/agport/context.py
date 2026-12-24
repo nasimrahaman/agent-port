@@ -101,6 +101,10 @@ def from_record(item, row):
 
 
 def transcript(item, uuid=None):
+    if item.provider == "agy":
+        from .agy_native import context_usage
+
+        return context_usage(item)
     window, _ = tail(item)
     latest = None
     if window:
@@ -122,7 +126,7 @@ def lookup(provider, native_id, uuid=None):
 
 async def fill_missing(rows):
     """Include adopted and pre-upgrade sessions without scanning per session."""
-    for provider in ("codex", "claude"):
+    for provider in ("codex", "claude", "agy"):
         missing = {
             r["native_id"]: r
             for r in rows

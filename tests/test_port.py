@@ -41,14 +41,16 @@ class PortTestCase(unittest.TestCase):
         self.home = self.root / "port"
         self.project = self.root / "a repo"
         self.project.mkdir()
-        for name in ("claude", "codex"):
+        for name in ("claude", "codex", "agy"):
             exe = self.root / name
-            shutil.copyfile(Path(__file__).with_name("provider_fixture.py"), exe)
+            fixture = "agy_fixture.py" if name == "agy" else "provider_fixture.py"
+            shutil.copyfile(Path(__file__).with_name(fixture), exe)
             exe.chmod(0o700)
         env = patch.dict(
             os.environ,
             {
                 "AGP_HOME": str(self.home),
+                "HOME": str(self.root),
                 "AGP_PARENT": "",
                 "CLAUDE_CONFIG_DIR": str(self.root / "claude-home"),
                 "CODEX_HOME": str(self.root / "codex-home"),
@@ -66,6 +68,10 @@ class PortTestCase(unittest.TestCase):
             "CLAUDE_CODE_OAUTH_TOKEN",
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
+            "GOOGLE_GEMINI_BASE_URL",
+            "GEMINI_API_KEY",
+            "AGY_ADC_AUTH",
+            "AGP_ALLOW_BYPASS",
         ):
             os.environ.pop(key, None)
         self.addCleanup(env.stop)

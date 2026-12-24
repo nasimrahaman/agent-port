@@ -17,6 +17,8 @@ def capture(item):
     if item.path:
         stat = item.path.stat()
         anchor.update(after=stat.st_size, file_id=identity(stat))
+        if item.provider == "agy":
+            anchor["after"] = native.inspect(item, limit=1)["cursor"]
     return anchor
 
 
@@ -195,10 +197,26 @@ class Watch:
             self.finish("busy_to_idle", answer=self.text)
 
     def poll(self):
-        if not self.item.path or (self.item.provider == "claude" and self.text):
+        if (
+            self.item.provider == "agy"
+            or not self.item.path
+            or (self.item.provider == "claude" and self.text)
+        ):
             self.item = native.resolve(self.item.ref)
             self.busy |= self.item.state == "busy"
-        self.read()
+        if self.item.provider == "agy":
+            if self.item.path:
+                current = identity(self.item.path.stat())
+                if self.file_id and current != self.file_id:
+                    raise PortError("Antigravity transcript was replaced")
+                self.file_id = current
+                page = native.inspect(self.item, limit=1)
+                if self.item.state == "idle" and page["cursor"] > self.start:
+                    event = page["events"][-1]
+                    if event["kind"] == "message":
+                        self.finish("agy_idle", answer=event["text"])
+        else:
+            self.read()
         if self.result:
             return self.result
         if not self.target:
@@ -230,7 +248,7 @@ async def wait(
     if not 0 <= timeout <= LONG_POLL:
         raise PortError(f"timeout must be between 0 and {LONG_POLL}")
     if after is not None and (type(after) is not int or after < 0):
-        raise PortError("Expected a nonnegative byte cursor")
+        raise PortError("Expected a nonnegative transcript cursor")
     if expect is not None and (not isinstance(expect, str) or not expect.strip()):
         raise PortError("Expected a nonempty prompt for Claude reply matching")
     if next and (after is not None or turn_id is not None):

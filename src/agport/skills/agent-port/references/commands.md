@@ -4,7 +4,7 @@ Use the CLI from a trusted project, the injected MCP tools inside a managed agen
 
 ## User-level skill setup
 
-Use `agp skill install` to link the bundled skill for Codex and Claude Code CLIs detected on PATH. Pass `codex` or `claude` to select one even if its CLI is absent. Check links with `agp skill status`. Before switching Python environments, remove the old links with `agp skill uninstall`. Status and uninstall check both locations by default and accept the same optional provider. All three commands run offline and accept `--json`. Use `agp prime` directly when a persistent installation is unnecessary.
+Use `agp skill install` to link the bundled skill for Codex, Claude Code and Antigravity CLIs detected on PATH. Pass `codex`, `claude` or `agy` to select one even if its CLI is absent. Check links with `agp skill status`. Before switching Python environments, remove the old links with `agp skill uninstall`. Status and uninstall check all locations by default and accept the same optional provider. All three commands run offline and accept `--json`. Use `agp prime` directly when a persistent installation is unnecessary.
 
 ## Offline round trip
 
@@ -44,7 +44,7 @@ agp close "$id"
 MCP examples use named arguments. Send a JSON object such as `{"session":"abc123def456","turn":2,"timeout":15}` to the corresponding tool.
 
 - For `new`, choose `codex`, `claude`, or `echo`. Optional flags include `--backend MODE`, `-n NAME`, `-m MODEL` and operator-only `-C DIR`. MCP uses `backend`, `name`, `model` and absolute `cwd`. Children inherit their parent's workspace.
-- Codex defaults to `protocol` and Claude to `exec`. Both also support `pty`. Echo accepts only `exec`. Backend selection applies to one session, including after a restart. Choose it on creation or adoption. With Python use `Client().providers(check=True)`, `Session.create("codex", backend="pty")` or `parent.spawn("claude", backend="protocol")`.
+- Codex and Antigravity (`agy`) default to `protocol` and Claude to `exec`. Only Codex and Claude support `pty`. Echo accepts only `exec`. Backend selection applies to one session, including after a restart. Choose it on creation or adoption. With Python use `Client().providers(check=True)`, `Session.create("codex", backend="pty")` or `parent.spawn("claude", backend="protocol")`.
 - Read a multiline prompt with `agp new claude -p -` or `agp send ID -` from stdin. Prompts must contain non-whitespace text and fit in 250,000 characters.
 - Use `--wait` on managed `new` or `send` to print the answer, or the turn record with `--json`. For long jobs, dispatch with `--json` first and save the returned ID and turn before calling `wait`. A timeout alone gives no structured session ID.
 - `agp attach ID --after SEQ --json` follows events across turns. Ctrl-C detaches. Prefer bounded reads in automation.
@@ -75,7 +75,13 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--allow-endpoint codex:reviews` | `allow_endpoints=["codex:reviews"]` | Grant children an alternative profile. Repeat to grant more. Omit the prefix for the same provider. Children can pass along a subset. |
 | `--base-url https://gateway.example/v1 --api-key-env MY_KEY` | `base_url="https://gateway.example/v1", api_key_env="MY_KEY"` | Operator only. Use a daemon variable name or `--api-key-file PATH` (`api_key_file`) instead of a named profile. Never paste a key value. |
 
-Use Codex or Claude for provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
+Codex, Claude and Antigravity accept provider settings. Echo accepts only the limits. The CLI reads the schema file once at creation. Use an object schema up to 64 KiB with only local references. Keep credentials out of instructions and schemas. Settings persist in the journal and can appear in process listings.
+
+## Antigravity
+
+Use `agp new agy --effort high -p "Review the diff" --wait`, Python `Session.create("agy", prompt="Review the diff")` or MCP `new(provider="agy", prompt="Review the diff")`. Prefer protocol for repeated turns. Exec passes prompts as process arguments. Both modes resume by conversation ID. Use `context` for an estimate. Manual compaction and PTY are unavailable.
+
+Operators can set `--permission-mode plan`, `--sandbox`, repeatable `--allow-tool` and `--deny-tool` rules, `--tool-permission` and a private `--mcp-config` JSON file. Python and standalone MCP use `permission_mode`, `sandbox`, `allowed_tools`, `disallowed_tools`, `tool_permission` and `mcp_config`. Children inherit these settings. Read `denied` events before retrying failed turns.
 
 ## Context and compaction
 
@@ -124,7 +130,7 @@ Use `agp wait REF --timeout 120 --json` to read the current or most recent exter
 
 Use `agp send REF "task" --wait --timeout 120 --json` or `Client().send(ref, prompt, wait=True, timeout=120)` to send once and collect a result. Verify Claude replies with `inspect` if attribution matters. On timeout, check the session before retrying. Never repeat a send just to poll.
 
-Use `agp send REF "task" --json` with a `claude:` or `codex:` ID. Python `Client().send(ref, prompt)` and MCP `send` with `agp mcp --native` follow the same rules. Saved conversations become managed sessions automatically. Use `agp adopt REF -n NAME --backend MODE` first for explicit configuration. A live Codex send returns an acknowledgement. Open Claude sessions receive peer messages via their inbox. Check live replies with `agp inspect REF --follow`.
+Use `agp send REF "task" --json` with a `claude:`, `codex:` or `agy:` ID. Close an external Antigravity session in its own terminal before resuming it. Python `Client().send(ref, prompt)` and MCP `send` with `agp mcp --native` follow the same rules. Saved conversations become managed sessions automatically. Use `agp adopt REF -n NAME --backend MODE` first for explicit configuration. A live Codex send returns an acknowledgement. Open Claude sessions receive peer messages via their inbox. Check live replies with `agp inspect REF --follow`.
 
 Only when explicitly requested, use `agp send claude:ID "short message" --tmux` for direct user input into an idle Linux tmux pane. This presses Enter. It is unavailable through MCP. Never retry an uncertain post through tmux.
 
