@@ -10,7 +10,9 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 
 | Operation | JSON result |
 | --- | --- |
-| `new`, `send` without `--wait` and `show`, `adopt`, `interrupt`, `close` | Session object. Save `id` and `turn` on dispatch. |
+| `new`, plain `send` without `--wait` and `show`, `adopt`, `interrupt`, `close` | Session object. Save `id` and `turn` on dispatch. The optional `queued` count excludes the current turn. |
+| `send --steer`, MCP `steer` | `id`, active `turn`, `action` (`steered` or `rejected`), `seq` and `delivery`. A provider rejection includes `error` and exits 1. |
+| `send --queue`, MCP `queue` | `id`, reserved `turn` and `action="queued"`. |
 | `mcp ls`, standalone MCP `list_mcp` | Array of `name`, `transport` (`stdio` or `http`) and `approve_tools` (boolean) records. `mcp add` and `mcp remove` return one record. Assigned alias names appear in `show` as `mcp`. |
 | `ls` | Array of managed sessions followed by native records for operators. Use `--managed` for managed records only. Add `--all` to include closed managed sessions. |
 | `wait`, `new --wait`, `send --wait`, `compact --wait` | Turn object. Save `session` and `turn`. |
@@ -19,7 +21,7 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 | `logs`, MCP `events` | Array of events, oldest first within the page. |
 | `attach`, `inspect --follow` | One JSON event per line. |
 | `diff` | String with short Git status and tracked diff against HEAD. Truncated after 250,000 characters. |
-| `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume`, `steer`, `session_options`, `permission_modes`, `default_permission_mode` (`auto` or null for echo), `effort_levels` and `turn_effort`. Levels and modes describe the adapter. Provider support varies. |
+| `providers` | Object keyed by provider. Each has `default`, `installed` and `backends`. Each backend reports `persistent`, `interactive`, `structured_events`, `resume`, `steer`, `queue`, `session_options`, `permission_modes`, `default_permission_mode` (`auto` or null for echo), `effort_levels` and `turn_effort`. Levels and modes describe the adapter. Provider support varies. |
 | `providers --check` | Adds `auth_mode` (`login`, `api_key`, `adc`, `unknown`), `endpoint` (host or null), `version` (string or null), `authenticated` (true, false for signed out, null for unknown or inapplicable), `ready` (boolean) and `reason` (null when ready, else `missing_cli`, `missing_api_key`, `invalid_endpoint`, `signed_out`, `auth_unknown`, `version_unknown` or `timeout`). Exit 0 means the report succeeded. Key presence can give `ready=true` with `authenticated=null`. No inference is attempted. Echo is always ready. |
 | `status`, `start` | Object with `client_version`, `daemon_version` (`legacy` through 0.3.1), boolean `upgrade_pending`, daemon `pid`, active turn count `running`, resident process count `processes` if available, `home`, `max_depth`, `max_children`, `max_jobs`. |
 | `prime` | Object with `topic` (null for the guide), `topics` and Markdown `text`. With `--path` only `path` is returned. |
@@ -49,7 +51,9 @@ The stable `id` survives closing. A name can be reused. `turn` starts at 0 befor
 
 Antigravity turns expose per-turn `usage` when available. `usage` events also carry provider `cumulative` totals. `tool_output` records completion metadata and omits tool payloads.
 
-Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wait can also return `running`, with null answer, error and finish time. Repeat on the same pair. The managed journal's `completed` event may have empty text. Use `wait` to retrieve the answer.
+Read `answer` on `completed` and `error` on `failed` or `interrupted`. An MCP wait can also return `queued` or `running`, with null answer, error and finish time. Repeat on the same pair. The managed journal's `completed` event may have empty text. Use `wait` to retrieve the answer.
+
+For a corrected turn, `steers` is an array of `{seq, delivery}` records. A `steer` event holds the correction text. Its `seq` appears as the text of the corresponding `steer_delivered`, `steer_rejected` or `steer_unconfirmed` event. Until then delivery is `pending`. A `queued` event records a reservation. The `prompt` event marks actual dispatch.
 
 ```json
 [{"seq": 42, "session": "abc123def456", "turn": 1, "at": 1750000000.25, "kind": "message", "text": "hello"}]
@@ -79,7 +83,7 @@ Backend capabilities include `context`, `compact` and `compact_instructions`. A 
 
 ## Search results
 
-`search` returns an array, empty when there are no matches. Each hit has `id`, `name` (nullable), `provider`, `cwd`, `status`, `at` (Unix seconds), `kind` (`prompt` or `message`), `snippet`, `source`, `ref`, `after` and `turn`. Each conversation appears once. Use `id` to identify the session, including its current managed owner after adoption.
+`search` returns an array, empty when there are no matches. Each hit has `id`, `name` (nullable), `provider`, `cwd`, `status`, `at` (Unix seconds), `kind` (`prompt`, `steer` or `message`), `snippet`, `source`, `ref`, `after` and `turn`. Each conversation appears once. Use `id` to identify the session, including its current managed owner after adoption.
 
 - For `source=managed`, use `ref` as the session ID and `after` as the exclusive event cursor for `logs` or MCP `events`. The hit includes the managed turn number.
 - For `source=native`, pass `ref` and the byte cursor `after` to `inspect`. The turn is null. A pre-adoption hit can have a different `id` and `ref`. Native timestamps fall back to file modification time when missing.

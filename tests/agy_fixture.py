@@ -185,6 +185,9 @@ while True:
         )
 
     step("user_input", n * 4, "DONE")
+    if prompt == "wait-for-file":
+        while not Path("finish").exists():
+            time.sleep(0.025)
     if prompt == "sleep":
         time.sleep(60)
     if prompt == "malformed":

@@ -32,23 +32,24 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS history ON events(session, seq);
 CREATE INDEX IF NOT EXISTS turn_usage ON events(session, turn, seq) WHERE kind='usage';
-CREATE VIEW IF NOT EXISTS overview AS
+CREATE INDEX IF NOT EXISTS turn_steers ON events(session, turn, seq) WHERE kind GLOB 'steer*';
+CREATE INDEX IF NOT EXISTS pending ON turns(session, turn) WHERE status='queued';
+"""
+
+
+# The highest reserved number can be a future turn. Only a dispatched turn
+# (or a cancelled reservation) can supply the session's current status.
+SUMMARY = """
     SELECT s.*, coalesce(t.turn, 0) AS turn,
+      t.operation, t.permissions,
+      (SELECT count(*) FROM turns WHERE session=s.id AND status='queued') AS queued,
+      (SELECT context FROM turns WHERE session=s.id AND context IS NOT NULL
+       ORDER BY turn DESC LIMIT 1) AS context,
       CASE WHEN s.closed IS NOT NULL THEN 'closed'
            ELSE coalesce(t.status, 'idle') END AS status,
       coalesce(s.closed, t.finished, t.started, s.created) AS updated
     FROM sessions s LEFT JOIN turns t ON t.session=s.id AND
-      t.turn=(SELECT max(turn) FROM turns WHERE session=s.id);
-"""
-
-
-SUMMARY = """
-    SELECT o.*,
-        (SELECT operation FROM turns WHERE session=o.id ORDER BY turn DESC LIMIT 1) AS operation,
-        (SELECT permissions FROM turns WHERE session=o.id ORDER BY turn DESC LIMIT 1) AS permissions,
-        (SELECT context FROM turns WHERE session=o.id AND context IS NOT NULL
-         ORDER BY turn DESC LIMIT 1) AS context
-    FROM overview o
+      t.turn=(SELECT max(turn) FROM turns WHERE session=s.id AND status!='queued')
 """
 
 
@@ -67,6 +68,8 @@ def decode(row):
 
 def session_record(row, settings=None):
     result = decode(row)
+    if not result["queued"]:
+        del result["queued"]
     if settings:
         result.update(settings)
     # Keep instructions and schemas out of lists even for idle sessions.
@@ -110,7 +113,7 @@ class Store:
             "CREATE INDEX IF NOT EXISTS measured ON turns(session, turn) WHERE context IS NOT NULL"
         )
         for row in self.db.execute(
-            "SELECT session,turn FROM turns WHERE status='running'"
+            "SELECT session,turn FROM turns WHERE status IN ('running','queued') ORDER BY turn"
         ).fetchall():
             self.finish(*row, "interrupted", error="Daemon restarted during turn")
 
@@ -146,10 +149,10 @@ class Store:
                 yield name
 
     def log(self, sid, number, kind, text):
-        self.db.execute(
+        return self.db.execute(
             "INSERT INTO events(session,turn,at,kind,text) VALUES(?,?,?,?,?)",
             (sid, number, time.time(), kind, text),
-        )
+        ).lastrowid
 
     def create(
         self,
@@ -223,14 +226,47 @@ class Store:
             self.db.execute("UPDATE sessions SET closed=? WHERE id=?", (time.time(), sid))
             self.log(sid, 0, "closed", "")
 
+    def enqueue(self, sid, number, prompt, effort):
+        with self.db:
+            self.db.execute(
+                "INSERT INTO turns(session,turn,prompt,status,started,effort) "
+                "VALUES(?,?,?,'queued',?,?)",
+                (sid, number, prompt, time.time(), effort),
+            )
+            self.log(sid, number, "queued", prompt)
+
+    def next_queued(self, sid):
+        return self.db.execute(
+            "SELECT turn,prompt,effort FROM turns WHERE session=? AND status='queued' "
+            "ORDER BY turn LIMIT 1",
+            (sid,),
+        ).fetchone()
+
+    def cancel_queue(self, sid, reason):
+        with self.db:
+            rows = self.db.execute(
+                "SELECT turn FROM turns WHERE session=? AND status='queued' ORDER BY turn",
+                (sid,),
+            ).fetchall()
+            self.db.execute(
+                "UPDATE turns SET status='interrupted', finished=?, error=? "
+                "WHERE session=? AND status='queued'",
+                (time.time(), reason, sid),
+            )
+            for row in rows:
+                self.log(sid, row["turn"], "interrupted", reason)
+
     def start(self, sid, number, prompt, *, effort=None, operation="send", permission_mode=None):
         permissions = {"permission_mode": permission_mode}
         if permission_mode == "auto":
             permissions["effective_permission_mode"] = "unknown"
         with self.db:
-            self.db.execute(
+            result = self.db.execute(
                 "INSERT INTO turns(session,turn,prompt,status,started,effort,operation,permissions) "
-                "VALUES(?,?,?,'running',?,?,?,?)",
+                "VALUES(?,?,?,'running',?,?,?,?) "
+                "ON CONFLICT(session,turn) DO UPDATE SET status='running',started=excluded.started,"
+                "effort=excluded.effort,permissions=excluded.permissions "
+                "WHERE turns.status='queued' AND turns.prompt=excluded.prompt",
                 (
                     sid,
                     number,
@@ -241,6 +277,8 @@ class Store:
                     json.dumps(permissions) if permission_mode else None,
                 ),
             )
+            if not result.rowcount:
+                raise PortError(f"Turn {number} already reserved or dispatched")
             self.log(sid, number, "prompt", prompt)
 
     def measure(self, sid, number, usage):
@@ -258,10 +296,27 @@ class Store:
                 self.db.execute(
                     "UPDATE turns SET permissions=? WHERE session=? AND turn=?", (text, sid, number)
                 )
-            self.log(sid, number, kind, text)
+            return self.log(sid, number, kind, text)
+
+    def steers(self, sid, number):
+        states = {}
+        for event in self.db.execute(
+            "SELECT seq,kind,CASE WHEN kind!='steer' THEN text END AS ref FROM events "
+            "WHERE session=? AND turn=? AND kind GLOB 'steer*' ORDER BY seq",
+            (sid, number),
+        ):
+            if event["kind"] == "steer":
+                states[event["seq"]] = "pending"
+            else:
+                states[int(event["ref"])] = event["kind"].removeprefix("steer_")
+        return states
 
     def finish(self, sid, number, status, answer=None, error=None):
         with self.db:
+            # A crash can happen between the durable request and its acknowledgement.
+            for seq, delivery in self.steers(sid, number).items():
+                if delivery == "pending":
+                    self.log(sid, number, "steer_unconfirmed", str(seq))
             self.db.execute(
                 "UPDATE turns SET status=?, answer=?, error=?, finished=? WHERE session=? AND turn=?",
                 (status, answer, error, time.time(), sid, number),
@@ -278,6 +333,8 @@ class Store:
         if not row:
             raise PortError(f"No turn {number} in {sid}")
         result = decode(row)
+        if steers := self.steers(sid, number):
+            result["steers"] = [{"seq": seq, "delivery": state} for seq, state in steers.items()]
         if usage := result.pop("usage"):
             result["usage"] = json.loads(usage)
             result["usage"].pop("cumulative", None)
@@ -297,6 +354,8 @@ class Store:
         )
         recent = {}
         for event in events:
+            if event["kind"] == "queued":
+                continue
             if event["turn"] != number or event["kind"] == "prompt":
                 break
             kind = event["kind"]

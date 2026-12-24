@@ -346,6 +346,8 @@ class Integration(PortTestCase):
                 "context",
                 "compact",
                 "send",
+                "steer",
+                "queue",
                 "wait",
                 "events",
                 "diff",

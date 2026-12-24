@@ -16,6 +16,7 @@ from . import __version__, context, permissions, session_skills
 from .adapters import ADAPTERS
 from .common import MAX_FRAME, PortError, frame, home, select_backend
 from .endpoints import Endpoints
+from .steering import claude_input, codex_input
 
 
 @dataclass(repr=False)
@@ -100,7 +101,7 @@ def claude_command(session, spec, server, hint, effort):
     if backend == "exec":
         argv.append("-p")
     if backend == "protocol":
-        argv.extend(["--input-format", "stream-json"])
+        argv.extend(["--input-format", "stream-json", "--replay-user-messages"])
     if backend != "pty":
         argv.extend(["--verbose", "--output-format", "stream-json"])
     config = {"mcpServers": {"agp": server, **spec.servers}}
@@ -289,26 +290,56 @@ async def send_text(proc, prompt):
     proc.stdin.close()
 
 
-async def claude(proc, prompt, emit, streaming, structured=False, compact=False):
+async def claude_events(proc, channel, emit):
+    """A steer may join a tool loop or start a continuation after the first result."""
+    held = None
+    deadline = 0
+    loop = asyncio.get_running_loop()
+    while True:
+        if held is None:
+            event = await receive(proc)
+        else:
+            # Give an already submitted message time to start. An older CLI
+            # might never acknowledge it. Retire that process before reuse.
+            try:
+                event = await asyncio.wait_for(receive(proc), deadline - loop.time())
+            except (asyncio.TimeoutError, PortError):
+                channel.close()
+                yield held
+                return
+        kind = event.get("type")
+        if kind == "result":
+            for denial in event.get("permission_denials", []):
+                emit("denied", denial.get("tool_name", "unknown"))
+        if channel:
+            if channel.claude_event(event) or (kind == "system" and event.get("subtype") == "init"):
+                held = None
+            if kind == "result":
+                if (
+                    channel.pending
+                    and event.get("subtype") == "success"
+                    and not event.get("is_error")
+                ):
+                    held = event
+                    deadline = loop.time() + 1
+                    continue
+                channel.close()
+        yield event
+
+
+async def claude(proc, prompt, emit, streaming, structured=False, compact=False, channel=None):
     if streaming:
-        await write(
-            proc,
-            {
-                "type": "user",
-                "message": {"role": "user", "content": prompt},
-                "parent_tool_use_id": None,
-                "session_id": "",
-            },
-        )
+        await write(proc, claude_input(prompt))
     else:
         await send_text(proc, prompt)
     measurement = model = native_id = message_id = None
     confirmed = False
-    while True:
-        event = await receive(proc)
+    async for event in claude_events(proc, channel, emit):
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             emit("native", event["session_id"])
+            if channel:
+                channel.open(proc)
             emit("permission", permissions.claude(event.get("permissionMode")))
             native_id = event["session_id"]
             model = event.get("model")
@@ -371,8 +402,6 @@ async def claude(proc, prompt, emit, streaming, structured=False, compact=False)
                 emit("context", measurement)
             if event.get("is_error") or event.get("subtype") != "success":
                 raise PortError(event.get("result") or str(event.get("errors") or event["subtype"]))
-            for denial in event.get("permission_denials", []):
-                emit("denied", denial.get("tool_name", "unknown"))
             if compact:
                 if not confirmed:
                     raise PortError(event.get("result") or "Claude did not confirm compaction")
@@ -532,7 +561,7 @@ class Codex:
                 raise PortError("Codex did not grant the requested additional workspace roots")
         return thread
 
-    async def run(self, session, prompt, emit):
+    async def run(self, session, prompt, emit, channel=None):
         self.emit = emit
         if self.thread is None:
             self.thread = await asyncio.wait_for(self.start(session), 60)
@@ -547,7 +576,9 @@ class Codex:
         else:
             turn_id = await self.start_turn(session, prompt)
         try:
-            return await self.follow(self.thread, turn_id, compact=compact)
+            if channel:
+                channel.open(self.proc, thread=self.thread, turn_id=turn_id)
+            return await self.follow(self.thread, turn_id, compact=compact, channel=channel)
         except asyncio.CancelledError:
             with suppress(OSError, asyncio.TimeoutError):
                 await asyncio.wait_for(
@@ -580,7 +611,7 @@ class Codex:
     async def start_turn(self, session, prompt):
         params = {
             "threadId": self.thread,
-            "input": [{"type": "text", "text": prompt, "text_elements": []}],
+            "input": codex_input(prompt),
         }
         if schema := session.get("output_schema"):
             params["outputSchema"] = schema
@@ -602,11 +633,15 @@ class Codex:
         result = await self.request("turn/start", params)
         return result["turn"]["id"]
 
-    async def follow(self, thread, turn_id, *, compact=False):
+    async def follow(self, thread, turn_id, *, compact=False, channel=None):
         answer = ""
         confirmed = measured = False
         while True:
             msg = self.early.popleft() if self.early else await self.read()
+            if "method" not in msg:
+                if channel:
+                    channel.codex_response(msg)
+                continue
             params = msg.get("params", {})
             if params.get("threadId") != thread:
                 continue
@@ -715,6 +750,7 @@ class Worker:
         self.totals = {}
         self.permission_denied = False
         self.permission = None
+        self.steering = None
 
     def reusable(self, session, endpoint):
         if self.pid is None or endpoint != self.endpoint:
@@ -829,7 +865,8 @@ class Worker:
         if session["provider"] == "codex" and session["backend"] == "protocol":
             self.codex = Codex(self.proc)
 
-    async def run(self, session, prompt, emit):
+    async def run(self, session, prompt, emit, channel=None):
+        self.steering = channel
         first = self.proc is None
         self.tail.clear()
         self.permission_denied = False
@@ -847,6 +884,10 @@ class Worker:
                 if tail.strip():
                     raise PortError(f"{e}: {tail.decode(errors='replace').strip()}") from e
             raise
+        finally:
+            if channel:
+                channel.close()
+                self.steering = None
 
     async def close(self):
         # Even cancellation during normal cleanup must reap the process group.

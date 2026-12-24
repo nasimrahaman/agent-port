@@ -31,6 +31,10 @@ def backends(provider):
     return ADAPTERS[provider].backends if provider in ADAPTERS else ("exec",)
 
 
+def can_steer(provider, backend):
+    return backend == "protocol" and provider in ("codex", "claude")
+
+
 def select_backend(provider, backend=None):
     if provider not in PROVIDERS:
         raise PortError(f"Unknown provider. Choose from {', '.join(PROVIDERS)}")
@@ -77,7 +81,8 @@ def capabilities():
                     "interactive": backend == "pty",
                     "structured_events": backend != "pty",
                     "resume": provider != "echo",
-                    "steer": False,
+                    "steer": can_steer(provider, backend),
+                    "queue": provider in ADAPTERS,
                     "session_options": session_options(provider, backend),
                     "permission_modes": list(ADAPTERS[provider].permission_modes)
                     if provider in ADAPTERS

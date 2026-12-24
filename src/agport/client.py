@@ -222,14 +222,48 @@ class Client:
         row = self.call("compact", session=session, instructions=instructions)
         return self.wait(row["id"], row["turn"], timeout) if wait else row
 
+    def steer(self, session, prompt, *, turn=None):
+        """Submit a correction to a running managed turn. Inspect delivery on wait."""
+        return self.send(session, prompt, steer=True, turn=turn)
+
+    def queue(self, session, prompt, *, turn=None, effort=None):
+        """Reserve a follow-up after the running turn. The returned turn is waitable."""
+        return self.send(session, prompt, queue=True, turn=turn, effort=effort)
+
     def send(
-        self, session, prompt, *, effort=None, allow_live=True, tmux=False, wait=False, timeout=None
+        self,
+        session,
+        prompt,
+        *,
+        effort=None,
+        allow_live=True,
+        tmux=False,
+        wait=False,
+        timeout=None,
+        steer=False,
+        queue=False,
+        turn=None,
     ):
         """Dispatch once. With wait=True collect the resulting managed or external turn."""
         if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
             raise ValueError("timeout must be finite and nonnegative")
         if timeout is not None and not wait:
             allow_live = False
+        if steer or queue:
+            if (steer and queue) or tmux or ":" in session:
+                raise PortError("Use either --steer or --queue with a managed session ID or name")
+            if steer and effort is not None:
+                raise PortError("Cannot change effort during a running turn")
+            # An older daemon must reject these operations instead of dispatching a new prompt.
+            args = {"turn": turn} if turn is not None else {}
+            if effort is not None:
+                args["effort"] = effort
+            row = self.call("steer" if steer else "queue", session=session, prompt=prompt, **args)
+            if not wait or row["action"] == "rejected":
+                return row
+            return self.wait(row["id"], row["turn"], timeout)
+        if turn is not None:
+            raise PortError("send --turn requires --steer or --queue")
         if effort is not None and (tmux or ":" in session):
             raise PortError("Per-turn effort requires a managed session ID or name")
         if tmux:
@@ -311,11 +345,11 @@ class Client:
             )
             args = {"turn": turn} if turn is not None else {}
             result = self.call("wait", session=session, timeout=delay, **args)
-            if result["status"] != "running":
+            if result["status"] not in ("running", "queued"):
                 return result
             session, turn = result["session"], result["turn"]
             if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError(f"{session} turn {turn} is still running")
+                raise TimeoutError(f"{session} turn {turn} is still {result['status']}")
 
 
 class Session:
@@ -376,6 +410,18 @@ class Session:
         row = self.client.send(self.id, prompt, effort=effort)
         self._turn = row["turn"]
         return self._turn
+
+    def steer(self, prompt, *, turn=None):
+        """Correct the running prompt without starting another AGP turn."""
+        row = self.client.steer(self.id, prompt, turn=turn)
+        self._turn = row["turn"]
+        return row
+
+    def queue(self, prompt, *, turn=None, effort=None):
+        """Queue a follow-up. wait() on this handle now targets its reserved turn."""
+        row = self.client.queue(self.id, prompt, turn=turn, effort=effort)
+        self._turn = row["turn"]
+        return row
 
     def wait(self, timeout=None, *, turn=None):
         """Wait for this handle's last send, or the latest turn for a fresh handle."""

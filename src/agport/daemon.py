@@ -29,6 +29,7 @@ from .common import (
     LONG_POLL,
     PortError,
     ProviderInterrupted,
+    can_steer,
     capabilities,
     ensure_home,
     frame,
@@ -41,6 +42,7 @@ from .options import check_effort, validate_answer, validate_options
 from .overview import overview, report
 from .readiness import check_providers
 from .search import search
+from .steering import Steering
 from .store import Store
 
 
@@ -118,6 +120,7 @@ class Port:
         self.endpoints = Endpoints(root, self.store.key_references())
         self.depth, self.children, self.jobs = depth, children, jobs
         self.tasks = {}
+        self.channels = {}
         self.workers = {}
         self.retiring = set()
         self.reserved = 0
@@ -135,14 +138,19 @@ class Port:
     def record(self, sid, number, kind, text):
         if not isinstance(text, str) or len(text) > 500000:
             raise PortError("Invalid or oversized provider output")
-        if kind not in ("usage", "permission") and (worker := self.workers.get(sid)):
+        if (
+            kind not in ("usage", "permission")
+            and not kind.startswith("steer_")
+            and (worker := self.workers.get(sid))
+        ):
             text = worker.endpoint.redact(text)
         if kind == "native":
             previous = self.store.get(sid)["native_id"]
             if previous and previous != text:
                 raise PortError("Provider returned a different session ID on resume")
-        self.store.emit(sid, number, kind, text)
+        seq = self.store.emit(sid, number, kind, text)
         self.notify()
+        return seq
 
     def describe(self, row):
         worker = self.workers.get(row["id"])
@@ -223,7 +231,8 @@ class Port:
             if session["backend"] == "protocol" and worker.permission:
                 # Persistent protocols may only announce the policy at initialization.
                 emit("permission", worker.permission)
-            answer = await worker.run(session, prompt, emit)
+            channel = self.channels.get(sid)
+            answer = await worker.run(session, prompt, emit, channel)
             if not isinstance(answer, str) or len(answer) > 500000:
                 raise PortError("Invalid or oversized provider answer")
             answer = endpoint.redact(answer)
@@ -244,6 +253,7 @@ class Port:
                     emit("permission", permission)
             keep = (
                 session["backend"] != "exec"
+                and not (channel and channel.unconfirmed)
                 and worker.pid is not None
                 and not (
                     compact and session["provider"] == "claude" and session.get("output_schema")
@@ -267,14 +277,18 @@ class Port:
         def expire():
             nonlocal expired
             expired = True
+            if channel := self.channels.get(sid):
+                channel.close()
             task.cancel()
 
         timer = asyncio.get_running_loop().call_later(runtime, expire) if runtime else None
+        completed = False
         try:
             answer = await self.run_turn(session, number, prompt)
             if expired:
                 raise asyncio.CancelledError
             self.store.finish(sid, number, "completed", answer=answer)
+            completed = True
         except (asyncio.CancelledError, ProviderInterrupted):
             error = f"Maximum runtime exceeded ({runtime}s)" if expired else "Turn interrupted"
             self.store.finish(sid, number, "interrupted", error=error)
@@ -283,6 +297,19 @@ class Port:
         finally:
             if timer:
                 timer.cancel()
+            if channel := self.channels.pop(sid, None):
+                channel.close()
+            if queued := self.store.next_queued(sid):
+                if completed and not self.stopping.is_set() and queued["turn"] == number + 1:
+                    # Hand the current job slot to the next turn without yielding.
+                    # Re-read native ID, endpoint and settings after the previous run.
+                    self.tasks.pop(sid)
+                    try:
+                        self.send(self.store.get(sid), queued["prompt"], effort=queued["effort"])
+                    except PortError as exc:
+                        self.store.cancel_queue(sid, f"Queued turn could not start: {exc}")
+                else:
+                    self.store.cancel_queue(sid, f"Queue interrupted after turn {number}")
             self.notify()
 
     def check_capacity(self):
@@ -308,7 +335,7 @@ class Port:
             prompt += " " + instructions
         return self.send(session, prompt, operation="compact")
 
-    def send(self, session, prompt, *, source=None, effort=None, operation="send"):
+    def send(self, session, prompt, *, source=None, effort=None, operation="send", queue=False):
         check_prompt(prompt, session["backend"], session["provider"])
         session = {**session, "operation": operation}
         if effort is not None:
@@ -319,10 +346,20 @@ class Port:
         sid, number = session["id"], session["turn"] + 1
         if session["closed"]:
             raise PortError("Session closed")
+        if queue:
+            if session["status"] != "running" or session["provider"] == "echo":
+                raise PortError("Queue requires a running managed coding session")
+            pending = session.get("queued", 0)
+            if pending >= 32:
+                raise PortError("Session already has 32 queued turns")
+            number += pending
+            self.store.enqueue(sid, number, prompt, effort)
+            self.notify()
+            return {"id": sid, "turn": number, "action": "queued"}
         if sid in self.retiring:
             raise PortError("Provider process is stopping. Retry after it exits.")
         if session["status"] == "running":
-            raise PortError("Turn already running. Wait or interrupt first.")
+            raise PortError("Turn already running. Wait, interrupt or use --queue.")
         self.check_capacity()
         if (
             session["native_id"]
@@ -340,6 +377,8 @@ class Port:
             operation=operation,
             permission_mode=session.get("permission_mode"),
         )
+        if operation == "send" and can_steer(session["provider"], session["backend"]):
+            self.channels[sid] = Steering(lambda kind, text: self.record(sid, number, kind, text))
         task = asyncio.create_task(self.drive(session, number, prompt))
         self.tasks[sid] = task
 
@@ -348,7 +387,10 @@ class Port:
                 self.tasks.pop(sid)
             # Cancellation between create_task and the coroutine's first instruction.
             if finished.cancelled() and self.store.turn(sid, number)["status"] == "running":
+                if channel := self.channels.pop(sid, None):
+                    channel.close()
                 self.store.finish(sid, number, "interrupted", error="Turn interrupted")
+                self.store.cancel_queue(sid, f"Queue interrupted after turn {number}")
                 self.notify()
 
         task.add_done_callback(done)
@@ -467,6 +509,9 @@ class Port:
                 return query()[0]
 
     async def cancel(self, ids):
+        for sid in ids:
+            if channel := self.channels.get(sid):
+                channel.close()
         tasks = [self.tasks[sid] for sid in ids if sid in self.tasks]
         for task in tasks:
             if task not in self.cancelling:
@@ -724,6 +769,24 @@ class Port:
             return worker.terminal.exchange(row["turn"], args)
         if op in ("send", "send_with_effort"):
             return self.send(row, args["prompt"], effort=args.get("effort"))
+        if op in ("steer", "queue"):
+            if row["closed"]:
+                raise PortError("Session closed")
+            if args.get("turn") is not None and (
+                type(args["turn"]) is not int or args["turn"] != row["turn"]
+            ):
+                raise PortError("Active turn changed. No message sent.")
+            if op == "queue":
+                return self.send(row, args["prompt"], effort=args.get("effort"), queue=True)
+            if not can_steer(row["provider"], row["backend"]):
+                raise PortError(
+                    "Steering requires Codex or Claude protocol. Use --queue for a follow-up."
+                )
+            if row["status"] != "running" or sid not in self.channels:
+                raise PortError("Steering requires a running managed prompt turn")
+            check_prompt(args["prompt"])
+            result = await self.channels[sid].submit(args["prompt"])
+            return {"id": sid, "turn": row["turn"], **result}
         if op == "diff":
             self.endpoints.read()
             return await diff(row["cwd"], self.endpoints.environment())
@@ -738,7 +801,7 @@ class Port:
                     and turn.get("operation") != "compact"
                 ):
                     turn["output"] = json.loads(turn["answer"])
-                return turn, turn["status"] != "running"
+                return turn, turn["status"] not in ("running", "queued")
 
             return await self.poll(query, args.get("timeout", 0))
         if op == "events":

@@ -170,8 +170,18 @@ TOOLS = {
             },
         },
     ),
+    "steer": (
+        "Correct a running managed Codex or Claude protocol prompt. Optionally pin the active turn. Check steers on wait for delivery.",
+        ["session", "prompt"],
+        {"session": SESSION, "prompt": TEXT, "turn": NUMBER},
+    ),
+    "queue": (
+        "Reserve a follow-up after a running managed turn succeeds. Pin the returned turn on wait.",
+        ["session", "prompt"],
+        {"session": SESSION, "prompt": TEXT, "turn": NUMBER, "effort": TEXT},
+    ),
     "wait": (
-        "Read the answer or running status. Poll again if running. Pin turn for stable results.",
+        "Read the answer or status. Poll again if running or queued. Pin turn for stable results.",
         ["session"],
         {
             "session": SESSION,
@@ -379,6 +389,10 @@ def invoke(client, name, args, *, native=False, **skills):
         return client.context(**args)
     if name == "compact":
         return client.compact(**args)
+    if name == "steer":
+        return client.steer(**args)
+    if name == "queue":
+        return client.queue(**args)
     if name in ("overview", "search"):
         if not native or client.parent:
             args = {**args, "managed": True}

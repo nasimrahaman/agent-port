@@ -90,6 +90,27 @@ def claude():
             permissionMode=claude_mode(),
         )
         exercise(prompt)
+        if prompt.startswith("steer-"):
+            assert streaming and "--replay-user-messages" in args
+            for _ in range(2 if prompt == "steer-two" else 1):
+                message = read()
+                assert message["type"] == "user" and message["message"]["role"] == "user"
+                key = message["uuid"]
+                emit(type="command_lifecycle", command_uuid=key, state="queued")
+                emit(type="user", isReplay=True, uuid="unrelated")
+                emit(**{**message, "parent_tool_use_id": "child", "isReplay": True})
+                if prompt == "steer-late":
+                    emit(type="result", subtype="success", result="early")
+                    emit(type="command_lifecycle", command_uuid=key, state="started")
+                    emit(
+                        type="system",
+                        subtype="init",
+                        session_id=native,
+                        permissionMode=claude_mode(),
+                    )
+                if prompt != "steer-unconfirmed":
+                    emit(**message, isReplay=True)
+                    prompt = message["message"]["content"]
         if prompt.startswith("/compact"):
             trace(compact=prompt)
             assert "--json-schema" not in args
@@ -324,6 +345,25 @@ def codex():
             codex_usage("different", 900)
         if prompt != "early":
             emit(id=turn["id"], result=ack)
+        if prompt.startswith("steer-"):
+            for _ in range(2 if prompt == "steer-two" else 1):
+                message = read()
+                assert message["method"] == "turn/steer"
+                params = message["params"]
+                assert params["threadId"] == native and params["expectedTurnId"] == turn_id
+                assert params["input"][0]["type"] == "text"
+                trace(correction=params["input"][0]["text"])
+                emit(id="unrelated", result={"turnId": turn_id})
+                if prompt == "steer-block":
+                    assert read()["method"] == "turn/interrupt"
+                    return
+                if prompt == "steer-reject":
+                    emit(id=message["id"], error={"code": -32602, "message": "turn changed"})
+                elif prompt == "steer-wrong":
+                    emit(id=message["id"], result={"turnId": "other"})
+                elif prompt != "steer-unconfirmed":
+                    emit(id=message["id"], result={"turnId": turn_id})
+                    prompt = params["input"][0]["text"]
         if prompt == "sleep":
             assert read()["method"] == "turn/interrupt"
             return

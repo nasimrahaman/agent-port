@@ -7,10 +7,14 @@ Start with `agp ls --managed --json`. Match the task, provider, parent and works
 | Observed state | Next action |
 | --- | --- |
 | `idle`, turn 0 | Start the first turn with `agp send ID "task" --json`. There is nothing to wait for yet. |
-| `running` | Wait for that turn. A second managed send is rejected. |
+| `running` | Wait, steer a supported prompt or queue a follow-up. Plain `send` fails during a turn. |
 | `completed` | Read the answer with `agp wait ID --turn N --json`. Send a follow-up when the context still applies. |
 | `failed` or `interrupted` | Read the error, inspect partial changes and resolve the cause before continuing. |
 | `closed` | Use the stable ID to read history. Create a fresh session to do new work. |
+
+For long jobs that may need corrections, choose `protocol` on Codex or Claude. Check `steer` in `providers`. Send `--steer --turn N` only during a running prompt. Claude can finish a response before processing the correction. Wait for the final AGP result and verify the change.
+
+On any coding backend, `--queue --turn N` reserves a new turn during a running one. Save the returned number. A session can have up to 32 queued turns. They run in order after each preceding turn succeeds. If a turn fails, is interrupted or cannot start, the remaining reservations become `interrupted`. Daemon restart also interrupts pending work. Check the original turn and the workspace before resubmitting.
 
 Prefer a new session for independent review, a different provider or workspace, or an unrelated task. Reuse an existing one when the prior reasoning, tool results or workspace matter. A new child gets its own conversation. Include the context it needs in the prompt.
 

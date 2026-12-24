@@ -109,7 +109,15 @@ def parser():
     )
     send.add_argument("prompt", help="message, or - for stdin")
     send.add_argument("--effort", help="override effort for this managed exec or protocol turn")
-    send.add_argument(
+    delivery = send.add_mutually_exclusive_group()
+    delivery.add_argument(
+        "--steer", action="store_true", help="correct a running Codex or Claude protocol turn"
+    )
+    delivery.add_argument(
+        "--queue", action="store_true", help="reserve a follow-up after the running turn"
+    )
+    send.add_argument("--turn", type=int, help="require this active turn for --steer or --queue")
+    delivery.add_argument(
         "--tmux",
         action="store_true",
         help="paste into an idle external Claude tmux pane and press Enter",
@@ -381,6 +389,8 @@ def print_overview(page, as_json):
         )
         if row.get("prompt"):
             print(f"    prompt  {row['prompt']}")
+        if row.get("queued"):
+            print(f"    queued  {row['queued']}")
         if row.get("context"):
             print(f"    context {describe_context(row['context'])}")
         if mode := row.get("effective_permission_mode"):
@@ -607,9 +617,15 @@ def execute(a):
                     prompt,
                     effort=a.effort,
                     tmux=a.tmux,
+                    steer=a.steer,
+                    queue=a.queue,
+                    turn=a.turn,
                     wait=a.wait,
                     timeout=a.timeout,
                 )
+                if row.get("action") == "rejected":
+                    output(row, a.json)
+                    return 1
                 if "action" in row and not a.wait:
                     return output(row, a.json)
             if not a.wait:
@@ -625,6 +641,13 @@ def execute(a):
                 turn_id=a.turn_id,
                 after=a.after,
             )
+        if not a.json:
+            for steer in result.get("steers", []):
+                if steer["delivery"] in ("unconfirmed", "rejected"):
+                    print(
+                        f"agp: steer {steer['seq']} {steer['delivery']}. Check logs before retrying.",
+                        file=sys.stderr,
+                    )
         if not a.json and result.get("permission_mode") == "auto":
             if reason := result.get("permission_fallback"):
                 print(f"agp: {reason}", file=sys.stderr)

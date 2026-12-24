@@ -109,6 +109,48 @@ For interactive workflows, choose `pty` and use the same `send`, `wait`,
 backend and current provider PID when resident. Treat the session ID as the
 stable handle.
 
+### Steer a running session or queue a follow-up
+
+Use `--steer` when new information changes the current task. Use `--queue`
+when the next task needs the current one to finish first. For example, while
+turn 1 is running, choose the command that fits the request.
+
+```sh
+agp new codex -n fix -p "Find and fix the intermittent failure." --json
+agp send fix "The failure only happens on Python 3.10." --steer --turn 1 --json
+agp send fix "Review your final diff for unrelated edits." --queue --turn 1 --json
+```
+
+Both flags take a **managed ID or name**. The optional `--turn N` guard
+rejects the request if the active turn has changed. A plain `send` still
+requires an idle session. Use `agp providers --json` to check each backend's
+`steer` and `queue` capabilities.
+
+| Intent | Supported backends | What to wait for |
+| --- | --- | --- |
+| `--steer` | Codex and Claude Code `protocol` | The same turn. In the example, use `agp wait fix --turn 1 --json`. |
+| `--queue` | All Codex, Claude Code and Antigravity backends | The reserved turn returned by `send`. In the example, use `agp wait fix --turn 2 --json`. |
+
+For Claude, select `--backend protocol` at creation. Its default is `exec`.
+Codex checks the active provider turn ID on `turn/steer`. Claude accepts a
+second user message over the running stream. It may finish its first response
+before processing the correction. AGP keeps both responses in the journal and
+returns the final answer on the same AGP turn when it sees the continuation.
+
+`--steer --json` returns `action`, `id`, `turn`, an event `seq` and `delivery`.
+For `pending`, check the matching entry in `steers` on the final turn.
+`delivered` means the CLI acknowledged the correction. Verify the answer
+and any edits yourself. A provider can reject a correction or finish without
+confirming it. For `rejected` or `unconfirmed`, inspect `agp logs fix` before
+retrying. AGP never resends a correction automatically.
+
+`--queue` reserves up to 32 follow-ups per session in submission order.
+`show` and `overview` report the pending count as `queued`. Each follow-up
+starts only after the preceding turn succeeds. Failure, interruption or
+daemon restart marks the remaining reservations `interrupted`. Use `--wait`
+with either flag to collect its answer directly. A wait timeout leaves the
+work in place.
+
 ### Automatic permission review
 
 AGP requests **automatic review by default** for Codex, Claude Code and
@@ -751,7 +793,7 @@ agp search "review" --managed
 ```
 
 Matching is literal and case-insensitive. Results show the latest matching
-prompt or reply per conversation, newest first. The default limit is 20,
+prompt, managed correction or reply per conversation, newest first. The default limit is 20,
 up to 100. Tool events and private reasoning are excluded. Results can still
 contain sensitive conversation text.
 
@@ -1047,9 +1089,11 @@ requests a new worktree. Without a worktree, concurrent edits share the same fil
 | `report` | Publish an update for the calling agent's current turn. Available in injected MCP only. |
 | `search` | Find a literal `query` in visible prompts and replies. Filter by `provider`, `cwd`, `since`, `open` and `limit`. |
 | `send` | Submit a `prompt` to a `session` with optional one-turn `effort`. Save the returned `turn`. |
+| `steer` | Correct a running Codex or Claude protocol prompt. Pass `session`, `prompt` and optionally the active `turn`. Check `steers` on the result of `wait`. |
+| `queue` | Reserve a follow-up. Pass `session`, `prompt`, optional active `turn` and optional `effort`. Wait on the returned turn. |
 | `context` | Read estimated context usage for a `session`. Native IDs require operator MCP with `--native`. |
 | `compact` | Start a manual compaction turn for a managed Claude or Codex `session`. Claude accepts optional `instructions`. |
-| `wait` | Pass `session` and managed `turn`. With `--native`, use a native ID and optional `turn_id`, `next` or `after`. On `running`, repeat with the returned cursor and turn ID if present. |
+| `wait` | Pass `session` and managed `turn`. With `--native`, use a native ID and optional `turn_id`, `next` or `after`. On `running` or `queued`, repeat with the returned cursor and turn ID if present. |
 | `events` | Read a page from `session`. Pass the last `seq` as `after` to continue. |
 | `diff` | Read Git status and tracked changes against HEAD, up to 250,000 characters. |
 | `interrupt` | Cancel a turn. Add `tree: true` to include descendants. |
@@ -1089,6 +1133,11 @@ Reconnect with `Session(id_or_name)`. Use `session.info()`, `session.diff()`,
 turn it sent. A fresh handle waits for the current or most recent turn. A wait
 timeout leaves the worker running. Use `Client().wait(id, turn=number)` for the
 full record, including failed and interrupted turns.
+
+During a running prompt, `session.steer("Focus on the failing test", turn=number)`
+returns a delivery receipt. `session.queue("Review the patch", turn=number)`
+returns a reservation. Both remember the returned `turn` for `session.wait()`.
+Use `Client().wait(session.id, turn=number)` to inspect `steers` on the original turn.
 
 Use `session.context()` or `Client().context(id)` for the latest token
 estimate. `number = session.compact()` returns the new turn number for
