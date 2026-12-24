@@ -1,4 +1,4 @@
-"""Antigravity CLI 1.6 headless launch and NDJSON events."""
+"""Antigravity CLI 1.6 launch and headless NDJSON events."""
 
 import asyncio
 import json
@@ -88,13 +88,15 @@ def validate(options, parent):
 
 def command(session, spec, server, hint, effort, prompt):
     check_bypass(session)
-    argv = ["agy", "--no-server", "--disable-slash-commands", "--output-format", "stream-json"]
-    if session["backend"] == "protocol":
-        argv.extend(["--input-format", "stream-json"])
-    else:
-        if not prompt:
-            raise PortError("agy exec requires a prompt")
-        argv.extend(["-p", prompt])
+    argv = ["agy", "--no-server"]
+    if session["backend"] != "pty":
+        argv.extend(["--disable-slash-commands", "--output-format", "stream-json"])
+        if session["backend"] == "protocol":
+            argv.extend(["--input-format", "stream-json"])
+        else:
+            if not prompt:
+                raise PortError("agy exec requires a prompt")
+            argv.extend(["-p", prompt])
     for flag, value in (
         ("--conversation", session["native_id"]),
         ("--model", session["model"]),

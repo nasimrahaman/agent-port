@@ -95,7 +95,7 @@ agp attach pair --interactive
 | --- | --- | --- | --- | --- |
 | `exec` | `codex exec --json` | `claude -p` (default) | `agy -p` | One process per turn |
 | `protocol` | `codex app-server` (default) | Bidirectional `stream-json` | Bidirectional `stream-json` (default) | Reused across turns |
-| `pty` | `codex --no-daemon` | Interactive `claude` | Unsupported | Reused in a private pseudoterminal |
+| `pty` | `codex --no-daemon` | Interactive `claude` | `agy --no-server --prompt-interactive` | Reused in a private pseudoterminal |
 
 Agent-port owns the process group, turn numbers, scheduling and journal for
 all three modes. The first prompt starts the process. Choose the backend once
@@ -126,16 +126,30 @@ agp close reviewer
 
 The default `protocol` backend sends prompts over stdin. `exec` passes the
 prompt to `-p`, so it appears in process listings and must be under 128 KiB.
-AGP disables slash command expansion on both backends. On restart or effort
+AGP disables slash command expansion on these two headless backends. On restart or effort
 changes, AGP resumes the recorded `conversation_id` with `--conversation`.
 An interrupt stops the worker. Use `send` to continue the same conversation.
 
-The `usage` object on `wait --json` reports per-turn token counts. AGP subtracts
+Use `pty` to join a running Antigravity turn or respond to a workspace
+trust or tool approval prompt. The CLI handles first-run setup interactively.
+
+```sh
+agp new agy --backend pty -n pair-agy -p "Review the changes in this repo."
+agp attach pair-agy -i    # during the turn, Ctrl-] to detach
+agp wait pair-agy --json
+agp send pair-agy "Which test should I run first?" --wait
+```
+
+In `agy` 1.6.4, the initial interactive prompt can run before MCP tools
+finish loading. Use a follow-up turn for delegation, or choose `protocol`
+when the first prompt needs MCP. Set PTY effort at creation.
+
+On `exec` and `protocol`, the `usage` object on `wait --json` reports per-turn token counts. AGP subtracts
 previous cumulative counters across process restarts. On first adoption or
 after an interruption, only observed model calls may be available. The context
 estimate uses the last model call and leaves the window size unknown.
 Antigravity's saved-conversation maintenance command operates on storage.
-AGP leaves manual context compaction and interactive PTY attachment disabled for `agy`.
+Manual context compaction remains unavailable for `agy`.
 
 The following operator options apply to `agy`. Children inherit the parent's
 Antigravity permissions and extra MCP configuration.
@@ -345,14 +359,22 @@ the managed turn.** Attachment ends when the turn finishes. Use `agp send`
 for the next turn. Only one operator can control a terminal at a time.
 Ordinary `agp attach ID` follows the journal across turns in every backend.
 
-PTY completion comes from [Codex notifications](https://developers.openai.com/codex/config-advanced/#notifications)
-or [Claude Code hooks](https://code.claude.com/docs/en/hooks#stop). Codex's
-process-local `notify` command is replaced for this session. Claude gets
-`Stop` and `StopFailure` hooks through `--settings`. This requires compatible
-provider versions and enabled callbacks. An approval dialog or a missing
-callback can leave a turn waiting. Use a bounded wait, attach to inspect,
-then interrupt if needed. The first completion supplies the native ID.
-Interrupting the first turn before that point can leave no context to resume.
+PTY completion uses provider callbacks.
+
+- [Codex notifications](https://developers.openai.com/codex/config-advanced/#notifications)
+  replace the process-local `notify` command for this session.
+- [Claude Code hooks](https://code.claude.com/docs/en/hooks#stop) report
+  `Stop` and `StopFailure` through `--settings`.
+- [Antigravity hooks](https://antigravity.google/docs/hooks/?tab=cli) run
+  from the worker's temporary `.agents/hooks.json`. `PreInvocation` records
+  the conversation ID and the starting step. On `Stop`, AGP reads the current
+  turn's final model reply from the local transcript. Use Ctrl-C to interrupt
+  reliably. Escape can also dismiss dialogs, so AGP checks that the conversation
+  has gone idle before treating Escape as cancellation.
+
+An approval dialog or a missing callback can leave a turn waiting. Use a
+bounded wait, attach to inspect, then interrupt if needed. Interrupting before
+the provider reports its native ID can leave no context to resume.
 
 Raw terminal bytes stay in a bounded in-memory buffer. The journal captures
 prompts and reported answers, with less detail about intermediate tools than

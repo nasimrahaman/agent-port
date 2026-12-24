@@ -44,7 +44,7 @@ agp close "$id"
 MCP examples use named arguments. Send a JSON object such as `{"session":"abc123def456","turn":2,"timeout":15}` to the corresponding tool.
 
 - For `new`, choose `codex`, `claude`, or `echo`. Optional flags include `--backend MODE`, `-n NAME`, `-m MODEL` and operator-only `-C DIR`. MCP uses `backend`, `name`, `model` and absolute `cwd`. Children inherit their parent's workspace.
-- Codex and Antigravity (`agy`) default to `protocol` and Claude to `exec`. Only Codex and Claude support `pty`. Echo accepts only `exec`. Backend selection applies to one session, including after a restart. Choose it on creation or adoption. With Python use `Client().providers(check=True)`, `Session.create("codex", backend="pty")` or `parent.spawn("claude", backend="protocol")`.
+- Codex and Antigravity (`agy`) default to `protocol` and Claude to `exec`. All three support `pty`. Echo accepts only `exec`. Backend selection applies to one session, including after a restart. Choose it on creation or adoption. With Python use `Client().providers(check=True)`, `Session.create("agy", backend="pty")` or `parent.spawn("claude", backend="protocol")`.
 - Read a multiline prompt with `agp new claude -p -` or `agp send ID -` from stdin. Prompts must contain non-whitespace text and fit in 250,000 characters.
 - Use `--wait` on managed `new` or `send` to print the answer, or the turn record with `--json`. For long jobs, dispatch with `--json` first and save the returned ID and turn before calling `wait`. A timeout alone gives no structured session ID.
 - `agp attach ID --after SEQ --json` follows events across turns. Ctrl-C detaches. Prefer bounded reads in automation.
@@ -79,7 +79,7 @@ Codex, Claude and Antigravity accept provider settings. Echo accepts only the li
 
 ## Antigravity
 
-Use `agp new agy --effort high -p "Review the diff" --wait`, Python `Session.create("agy", prompt="Review the diff")` or MCP `new(provider="agy", prompt="Review the diff")`. Prefer protocol for repeated turns. Exec passes prompts as process arguments. Both modes resume by conversation ID. Use `context` for an estimate. Manual compaction and PTY are unavailable.
+Use `agp new agy --effort high -p "Review the diff" --wait`, Python `Session.create("agy", prompt="Review the diff")` or MCP `new(provider="agy", prompt="Review the diff")`. Use `--backend pty` for interactive approval and `agp attach ID -i` during the turn. Prefer protocol if the first prompt needs MCP tools, which may still be loading at PTY startup. Exec and the first PTY prompt pass text as process arguments. All three modes resume by conversation ID. Use `context` for an estimate. Manual compaction is unavailable.
 
 Operators can set `--permission-mode plan`, `--sandbox`, repeatable `--allow-tool` and `--deny-tool` rules, `--tool-permission` and a private `--mcp-config` JSON file. Python and standalone MCP use `permission_mode`, `sandbox`, `allowed_tools`, `disallowed_tools`, `tool_permission` and `mcp_config`. Children inherit these settings. Read `denied` events before retrying failed turns.
 
