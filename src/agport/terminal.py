@@ -92,7 +92,11 @@ class Terminal:
         elif session["provider"] == "claude":
             hook = {"type": "command", "command": shlex.join(callback)}
             hooks = {event: [{"hooks": [hook]}] for event in ("PostToolUse", "Stop", "StopFailure")}
-            spec.argv.extend(["--settings", json.dumps({"hooks": hooks})])
+            settings = {"hooks": hooks}
+            if self.permission_mode == "bypass":
+                # The daemon already checked the explicit grant. Scope this to the PTY.
+                settings["skipDangerousModePermissionPrompt"] = True
+            spec.argv.extend(["--settings", json.dumps(settings)])
         elif session["provider"] == "agy":
             from .agy_pty import Interactive
 

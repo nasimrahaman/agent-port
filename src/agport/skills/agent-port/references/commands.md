@@ -95,6 +95,8 @@ Codex auto requests workspace-write with on-request approvals and automatic revi
 
 `bypass` requests Codex danger-full-access with approvals set to `never` or Claude and agy `--dangerously-skip-permissions`. Only use it with explicit authorization on an isolated host. The daemon must have started with `AGP_ALLOW_BYPASS=1`. The same grant is required for agy `--tool-permission always-proceed`. A denial never authorizes switching to bypass.
 
+For PTY bypass, Claude skips its bypass confirmation and agy trusts the worker's `cwd` for that launch. Use only a trusted project. These overrides leave saved settings unchanged. First-run onboarding and Claude's workspace trust prompt can still require the operator.
+
 Read `effective_permission_mode` on the turn. A match confirms the request. If the provider fell back, read `permission_fallback` and check the result before taking further action. A missing signal gives `unknown`.
 
 ## Named MCP servers

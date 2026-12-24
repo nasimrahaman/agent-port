@@ -234,8 +234,20 @@ or adopting a bypass session and again before running saved work. A child
 can inherit bypass only from a bypass parent using the same provider.
 
 Codex protocol checks the sandbox and approval policy before sending the
-prompt in `workspace` and `bypass`. Claude Code can require first-run consent
-in a PTY. Use `agp attach ID -i` to inspect it. AGP leaves the prompt to you.
+prompt in `workspace` and `bypass`.
+
+With `--backend pty --permission-mode bypass`, AGP also passes two
+provider-specific settings for the lifetime of the worker.
+
+- Claude Code skips the [bypass confirmation](https://code.claude.com/docs/en/settings-reference#skipdangerousmodepermissionprompt).
+  It can still ask you to trust a new repository.
+- Antigravity receives the session's working directory in
+  [`trustedWorkspaces`](https://antigravity.google/docs/cli/reference/).
+  This authorizes project code to run. AGP leaves extra directories out of
+  that list. Complete first-run setup once with `agy` under the daemon's account.
+
+AGP leaves your saved settings unchanged. Use `agp attach ID -i` if the
+provider is waiting for sign-in, onboarding or a separate trust decision.
 
 On some hosts, Codex can return an answer even if Bubblewrap, user namespaces,
 Landlock or seccomp prevented the shell from starting. AGP fails the turn
@@ -267,7 +279,8 @@ changes, AGP resumes the recorded `conversation_id` with `--conversation`.
 An interrupt stops the worker. Use `send` to continue the same conversation.
 
 Use `pty` to join a running Antigravity turn or respond to a workspace
-trust or tool approval prompt. The CLI handles first-run setup interactively.
+trust or tool approval prompt. After first-run setup, [opt-in bypass](#unattended-sessions-on-an-isolated-host)
+can start a PTY in a new working directory without attaching.
 
 ```sh
 agp new agy --backend pty -n pair-agy -p "Review the changes in this repo."

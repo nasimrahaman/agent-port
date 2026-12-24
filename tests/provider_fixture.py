@@ -484,7 +484,13 @@ def terminal():
         assert "--remote" in args
         command = json.loads(next(arg[7:] for arg in server_args if arg.startswith("notify=")))
     else:
-        hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
+        assert args.count("--settings") == 1
+        settings = json.loads(args[args.index("--settings") + 1])
+        if "--dangerously-skip-permissions" in args:
+            assert settings["skipDangerousModePermissionPrompt"] is True
+        else:
+            assert "skipDangerousModePermissionPrompt" not in settings
+        hooks = settings["hooks"]
     prompt = args[args.index("--") + 1]
     resumed = resume in args
     tty.setraw(0)

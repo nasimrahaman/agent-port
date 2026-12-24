@@ -99,6 +99,10 @@ def command(session, spec, server, hint, effort, prompt):
     mode = session.get("permission_mode")
     if mode == "bypass":
         argv.append("--dangerously-skip-permissions")
+        if session["backend"] == "pty":
+            # The interactive CLI checks project trust before tool permissions.
+            # Limit this launch override to the selected working directory.
+            settings["trustedWorkspaces"] = [session["cwd"]]
     elif mode and mode != "default":
         argv.extend(["--mode", "accept-edits" if mode == "workspace" else mode])
     if session.get("sandbox"):
