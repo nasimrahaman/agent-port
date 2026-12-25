@@ -10,6 +10,7 @@ The [README](../README.md) has user-facing examples.
 | --- | --- | --- |
 | Check whether a provider supports a feature | [Feature matrix](feature_matrix.md) | [`common.capabilities`](../src/agport/common.py) |
 | Trace a request, diagnose the daemon or understand upgrades | [Architecture](architecture.md) | [`Port.dispatch`](../src/agport/daemon.py) |
+| Debug a remote command, SSH error or remote path | [SSH requests](architecture.md#ssh-requests) | [`ssh.py`](../src/agport/ssh.py), [`test_ssh.py`](../tests/test_ssh.py) |
 | Change creation, [child inheritance](managed_sessions.md#what-a-child-inherits), steering, waiting or cancellation | [Managed sessions](managed_sessions.md) | [`Port.send`](../src/agport/daemon.py), [`Store`](../src/agport/store.py) |
 | Inspect a queued turn in SQLite or migrate an existing journal | [Storage](storage.md) | [`SCHEMA` and `SUMMARY`](../src/agport/store.py) |
 | Debug a CLI invocation, worker reuse, PTY or provider response | [Providers](providers.md) | [`Worker`](../src/agport/providers.py) |

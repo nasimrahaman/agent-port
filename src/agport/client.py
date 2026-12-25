@@ -27,14 +27,52 @@ class NativeWaitTimeout(TimeoutError):
         }
 
 
+def resolve_paths(op, args, parent):
+    """Resolve filesystem arguments on the host running the daemon client."""
+    cwd = args.get("cwd")
+    if op in ("new", "overview", "search") and (cwd is not None or (op == "new" and not parent)):
+        args["cwd"] = str(Path(cwd or ".").expanduser().resolve())
+    if op == "adopt" and "skills" in args:
+        args["skills"] = session_skills.paths(args["skills"])
+    if op != "new" or not args.get("options"):
+        return
+    options = args["options"] = args["options"].copy()
+    if "skills" in options:
+        options["skills"] = session_skills.paths(options["skills"], scoped=bool(parent))
+    if "add_dirs" in options:
+        dirs = options["add_dirs"]
+        if not isinstance(dirs, (list, tuple)) or not all(
+            isinstance(d, (str, os.PathLike)) for d in dirs
+        ):
+            raise PortError("add_dirs must be a list of directory paths")
+        options["add_dirs"] = [str(Path(d).expanduser().resolve()) for d in dirs]
+    for key, label in (("api_key_file", "an API key"), ("mcp_config", "an MCP config")):
+        if key in options:
+            path = options[key]
+            if not isinstance(path, (str, os.PathLike)) or not path:
+                raise PortError(f"Expected {label} file path")
+            options[key] = str(Path(path).expanduser().absolute())
+
+
 class Client:
-    def __init__(self, *, parent=None, autostart=True):
+    def __init__(self, *, parent=None, autostart=True, remote=None):
+        """Use the local port, or run requests on a [user@]host via system SSH."""
+        if remote is not None:
+            from .ssh import validate_host
+
+            validate_host(remote)
+        self.remote = remote
         self.parent = parent or os.getenv("AGP_PARENT") or None
         self.autostart = autostart and not self.parent
 
     def call(self, op, **args):
+        if self.remote is not None:
+            from .ssh import remote_request
+
+            return remote_request(self.remote, op, self.parent, self.autostart, args)
+        resolve_paths(op, args, self.parent)
         try:
-            return request({"op": op, "scope": self.parent, **args}, self.autostart)
+            return request({"op": op, **args, "scope": self.parent}, self.autostart)
         except OSError as e:
             raise PortError(f"Daemon connection failed: {e}") from e
 
@@ -87,22 +125,6 @@ class Client:
         tool_permission=None,
         mcp_config=None,
     ):
-        if cwd is not None or not self.parent:
-            cwd = str(Path(cwd or ".").expanduser().resolve())
-        if add_dirs is not None:
-            if not isinstance(add_dirs, (list, tuple)) or not all(
-                isinstance(d, (str, os.PathLike)) for d in add_dirs
-            ):
-                raise PortError("add_dirs must be a list of directory paths")
-            add_dirs = [str(Path(d).expanduser().resolve()) for d in add_dirs]
-        if api_key_file is not None:
-            if not isinstance(api_key_file, (str, os.PathLike)) or not api_key_file:
-                raise PortError("Expected an API key file path")
-            api_key_file = str(Path(api_key_file).expanduser().absolute())
-        if mcp_config is not None:
-            if not isinstance(mcp_config, (str, os.PathLike)) or not mcp_config:
-                raise PortError("Expected an MCP config file path")
-            mcp_config = str(Path(mcp_config).expanduser().absolute())
         options = {
             "permission_mode": permission_mode,
             "sandbox": sandbox,
@@ -117,7 +139,7 @@ class Client:
             "allow_endpoints": allow_endpoints,
             "effort": effort,
             "instructions": instructions,
-            "skills": session_skills.paths(skills, scoped=bool(self.parent)),
+            "skills": skills,
             "skill_mode": skill_mode,
             "mcp": mcp,
             "strict_mcp": strict_mcp,
@@ -173,7 +195,7 @@ class Client:
             all=all,
             attention=attention,
             provider=provider,
-            cwd=str(Path(cwd).expanduser().resolve()) if cwd is not None else None,
+            cwd=cwd,
             limit=limit,
             offset=offset,
             max_bytes=max_bytes,
@@ -194,7 +216,7 @@ class Client:
             since=since,
             open=open,
             managed=managed,
-            cwd=str(Path(cwd).expanduser().resolve()) if cwd is not None else None,
+            cwd=cwd,
             limit=limit,
         )
 
@@ -228,7 +250,7 @@ class Client:
             name=name,
             permission_mode=permission_mode,
             backend=backend,
-            skills=session_skills.paths(skills),
+            skills=skills,
             skill_mode=skill_mode,
             mcp=mcp,
             strict_mcp=strict_mcp,
@@ -437,7 +459,7 @@ class Session:
 
     def spawn(self, provider, **options):
         """Delegate to a child of this session, inheriting its workspace."""
-        child_client = Client(parent=self.id)
+        child_client = Client(parent=self.id, remote=self.client.remote)
         return Session.create(provider, client=child_client, **options)
 
     def info(self):

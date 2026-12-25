@@ -24,6 +24,17 @@ Port.handle → result file + done FIFO → transport.exchange → caller
 4. `Port.send` records the start and schedules `drive`. Its caller receives the session record before the provider outcome. A detached client leaves the task running. A separate `wait` reads the pinned turn. `events` pages by journal sequence. Both can long-poll through `Port.poll` and wake via `Port.notify`.
 5. The client owns the temporary directory and removes it after the exchange. If a reply is lost after submission, inspect session state before dispatching more work. Repeating a mutating operation can duplicate a prompt or create a second session.
 
+## SSH requests
+
+[`ssh.py`](../src/agport/ssh.py) starts system SSH with `BatchMode=yes`. Both entry points use the destination account's ordinary local client, FIFO and daemon. There is no AGP network listener. A local `AGP_PARENT` cannot grant access to another machine.
+
+| Caller | What crosses SSH | Where to debug |
+| --- | --- | --- |
+| `agp -H HOST …` | One shell-quoted remote CLI command with inherited stdio. Only `attach -i` requests a TTY. | [`cli.main`](../src/agport/cli.py) parses the global destination before local command handling. `run_cli` replaces the process. SSH controls the exit status. |
+| `Client(remote=…)` | One JSON frame on stdin per `Client.call` to a fixed `agp _ssh_request` command. | `remote_request` checks the reply. `respond` reconstructs a local client with the requested scope and autostart setting. [`resolve_paths`](../src/agport/client.py) runs on the destination. `Session.spawn` keeps the same host. |
+
+Keep the host with all session and turn identifiers. A timeout or disconnect can happen after dispatch. Never replay a mutation automatically. For a reproduction see the [SSH walkthrough](../README.md#run-agp-over-ssh). [`test_ssh.py`](../tests/test_ssh.py) puts an executable SSH fixture on PATH, passes commands through a shell and runs real AGP processes in a separate home.
+
 ## Which state lives where?
 
 | Owner | State | Implication |
