@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import (
     __version__,
+    budgets,
     claude_live,
     context,
     journal,
@@ -123,6 +124,7 @@ class Port:
         self.endpoints = Endpoints(root, self.store.key_references())
         self.depth, self.children, self.jobs = depth, children, jobs
         self.tasks = {}
+        self.meters = {}
         self.channels = {}
         self.workers = {}
         self.retiring = set()
@@ -162,6 +164,18 @@ class Port:
         worker = self.workers.get(row["id"])
         return {**row, "pid": worker.pid if worker else None}
 
+    def stop_over_budget(self, owner, source, error):
+        # A session limit covers the entire subtree. Cancel only active
+        # participants, leaving other trees and idle sessions alone.
+        for sid, meter in self.meters.items():
+            if sid != source and owner in meter.owners and not meter.failure:
+                meter.failure = error
+                task = self.tasks[sid]
+                if task not in self.cancelling:
+                    self.cancelling.add(task)
+                    task.cancel()
+                    task.add_done_callback(self.cancelling.discard)
+
     async def release(self, sid):
         worker = self.workers.pop(sid, None)
         if worker:
@@ -175,7 +189,7 @@ class Port:
         await self.cancel(list(self.tasks))
         await asyncio.gather(*(self.release(sid) for sid in list(self.workers)))
 
-    async def run_turn(self, session, number, prompt):
+    async def run_turn(self, session, number, prompt, meter=None):
         sid = session["id"]
         if session.get("skills") and not session_skills.native(session):
             # Use each provider's persistent instruction channel. The user's
@@ -214,6 +228,12 @@ class Port:
         if session["provider"] == "echo":
             emit("message", prompt)
             return prompt
+        if meter:
+            available = meter.available()
+            if "cost_usd" in available:
+                # Claude applies its USD cap per process. Launch a fresh
+                # process for each capped turn, resuming the same native ID.
+                session = {**session, "turn_budget_usd": format(available["cost_usd"], "f")}
         try:
             endpoint = self.endpoints.for_session(session, lookup=self.store.get)
             endpoint.require_key()
@@ -247,12 +267,16 @@ class Port:
                 emit("permission", worker.permission)
             channel = self.channels.get(sid)
             events = journal.TurnJournal(
-                self.store, session, number, endpoint, self.journal_limits, emit, self.notify
+                self.store, session, number, endpoint, self.journal_limits, emit, self.notify, meter
             )
+            if meter and meter.owners:
+                self.store.charge(sid, number, None, None)
             try:
                 answer = await worker.run(session, prompt, events, channel)
             finally:
                 events.finish()
+            if meter:
+                meter.verify()
             if not isinstance(answer, str) or len(answer) > 500000:
                 raise PortError("Invalid or oversized provider answer")
             answer = endpoint.redact(answer)
@@ -286,6 +310,7 @@ class Port:
                 await asyncio.to_thread(validate_answer, schema, answer)
             keep = (
                 session["backend"] != "exec"
+                and "turn_budget_usd" not in session
                 and not (channel and channel.unconfirmed)
                 and worker.pid is not None
                 and not (
@@ -316,18 +341,26 @@ class Port:
 
         timer = asyncio.get_running_loop().call_later(runtime, expire) if runtime else None
         completed = False
+        meter = self.meters.get(sid)
         try:
-            answer = await self.run_turn(session, number, prompt)
+            answer = await self.run_turn(session, number, prompt, meter)
+            if meter and meter.failure:
+                raise budgets.BudgetExceeded(meter.failure)
             if expired:
                 raise asyncio.CancelledError
             self.store.finish(sid, number, "completed", answer=answer)
             completed = True
         except (asyncio.CancelledError, ProviderInterrupted):
             error = f"Maximum runtime exceeded ({runtime}s)" if expired else "Turn interrupted"
-            self.store.finish(sid, number, "interrupted", error=error)
+            if meter and meter.failure:
+                self.store.finish(sid, number, "failed", error=meter.failure)
+            else:
+                self.store.finish(sid, number, "interrupted", error=error)
         except Exception as e:  # noqa: BLE001 - malformed provider replies fail only this turn
-            self.store.finish(sid, number, "failed", error=(str(e) or type(e).__name__)[:4096])
+            error = (meter and meter.failure) or str(e) or type(e).__name__
+            self.store.finish(sid, number, "failed", error=error[:4096])
         finally:
+            self.meters.pop(sid, None)
             if timer:
                 timer.cancel()
             if channel := self.channels.pop(sid, None):
@@ -381,6 +414,10 @@ class Port:
         sid, number = session["id"], session["turn"] + 1
         if session["closed"]:
             raise PortError("Session closed")
+        meter = None
+        if budgets.enabled(session):
+            meter = budgets.Meter(self.store, session, number, self.stop_over_budget)
+            meter.available()
         if queue:
             if session["status"] != "running" or session["provider"] == "echo":
                 raise PortError("Queue requires a running managed coding session")
@@ -414,6 +451,8 @@ class Port:
         )
         if operation == "send" and can_steer(session["provider"], session["backend"]):
             self.channels[sid] = Steering(lambda kind, text: self.record(sid, number, kind, text))
+        if meter:
+            self.meters[sid] = meter
         task = asyncio.create_task(self.drive(session, number, prompt))
         self.tasks[sid] = task
 
@@ -422,9 +461,13 @@ class Port:
                 self.tasks.pop(sid)
             # Cancellation between create_task and the coroutine's first instruction.
             if finished.cancelled() and self.store.turn(sid, number)["status"] == "running":
+                self.meters.pop(sid, None)
                 if channel := self.channels.pop(sid, None):
                     channel.close()
-                self.store.finish(sid, number, "interrupted", error="Turn interrupted")
+                if meter and meter.failure:
+                    self.store.finish(sid, number, "failed", error=meter.failure)
+                else:
+                    self.store.finish(sid, number, "interrupted", error="Turn interrupted")
                 self.store.cancel_queue(sid, f"Queue interrupted after turn {number}")
                 self.notify()
 
@@ -494,6 +537,9 @@ class Port:
         ):
             raise PortError("Child session limit reached")
         self.check_name(name, rows)
+        if parent and budgets.enabled(parent):
+            # Reject an exhausted subtree before creating a session or worktree.
+            budgets.Meter(self.store, parent, parent["turn"]).available()
         if prompt:
             self.check_capacity()
         sid = secrets.token_hex(6)
@@ -792,6 +838,10 @@ class Port:
                     row["context"] = usage
             if op == "context":
                 return context.report(sid, row.get("context"))
+            if budgets.enabled(row):
+                meter = budgets.Meter(self.store, row, row["turn"])
+                if budget := meter.summary():
+                    row["budget"] = budget
             return self.describe(row)
         if op == "compact":
             return self.compact(row, args.get("instructions"))

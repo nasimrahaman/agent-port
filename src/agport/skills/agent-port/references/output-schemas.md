@@ -96,6 +96,12 @@ Use `wait --json` or `Client.wait` for the turn's `usage`. Never add model event
 - Codex protocol reports individual requests and cumulative totals. Exec can supply only totals. AGP subtracts the previous turn's counters across restarts. A missing baseline after adoption or interruption can yield `partial: true` with only observed counts.
 - Antigravity retains `cache_read_tokens`, `thinking_tokens` and `duration_seconds` on the turn. Full usage events also expose `cached_tokens`. Antigravity falls back to observed steps if earlier counters are unavailable. Some usage events retain `cumulative` in their legacy JSON `text` for resumption. Read `data` for the current scope.
 
+### Budgets
+
+On `providers`, `backends[backend].budget_enforcement` maps supported units to the available checks. For `tokens`, `model` means reported model steps, `model_estimate` includes provisional Claude counts and `turn_end` means retrospective enforcement. Claude's `cost_usd` uses `native` enforcement plus reported cost. An empty object means the backend has no budget controls.
+
+`show` includes configured limits. For cumulative limits, `budget.tokens` and `budget.cost_usd` contain `used`, `limit` and `remaining`. Usage includes closed descendants and survives daemon restarts. Remaining is bounded by the tightest ancestor and may be null if a report was missing. A shared limit persists across turns even when detailed logging is disabled. Read `usage` on `wait` for the specific turn, including failures.
+
 ### Size and privacy
 
 Tool input and output are untrusted and may contain sensitive text. The local plaintext journal stores normalized detail even when reading summaries. The daemon defaults to 64 KiB per detail payload (`AGP_EVENT_BYTES`) and 1 MiB per turn (`AGP_TURN_EVENT_BYTES`). Zero for the turn limit disables tool payload storage. Summary records and aggregate usage are independent of this budget.

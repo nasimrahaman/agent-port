@@ -91,6 +91,23 @@ def parser():
         help="interrupt each turn after this many seconds",
     )
     new.add_argument(
+        "--max-tokens",
+        type=int,
+        help="token limit per turn (some backends report only at completion)",
+    )
+    new.add_argument(
+        "--max-cost-usd", "--max-budget-usd", type=float, help="Claude USD limit per turn"
+    )
+    new.add_argument(
+        "--max-session-tokens", type=int, help="total token limit shared with descendants"
+    )
+    new.add_argument(
+        "--max-session-cost-usd",
+        "--max-session-budget-usd",
+        type=float,
+        help="total Claude USD limit shared with descendants",
+    )
+    new.add_argument(
         "--max-children", type=int, help="cap open direct AGP children (0 disables delegation)"
     )
     new.add_argument(
@@ -613,6 +630,10 @@ def execute(a):
                     if a.output_schema is not None
                     else None,
                     max_runtime=a.max_runtime,
+                    max_tokens=a.max_tokens,
+                    max_cost_usd=a.max_cost_usd,
+                    max_session_tokens=a.max_session_tokens,
+                    max_session_cost_usd=a.max_session_cost_usd,
                     max_children=a.max_children,
                     add_dirs=a.add_dirs,
                     endpoint=a.endpoint,

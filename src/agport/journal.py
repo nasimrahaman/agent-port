@@ -90,7 +90,7 @@ def bounded(data, limit):
 class TurnJournal:
     """Provider adapters emit legacy signals and normalized detail on the same timeline."""
 
-    def __init__(self, store, session, number, endpoint, limits, emit, notify):
+    def __init__(self, store, session, number, endpoint, limits, emit, notify, meter=None):
         self.store = store
         self.sid = session["id"]
         self.number = number
@@ -104,7 +104,9 @@ class TurnJournal:
             if session.get("native_id") and session["provider"] != "agy"
             else {}
         )
-        self.accounting = Accounting(session, baseline, self.detail)
+        self.meter = meter
+        self.aggregate_recorded = False
+        self.accounting = Accounting(session, baseline, self.detail, meter)
         self.events = ProviderEvents(self.detail, self.accounting, endpoint.secrets)
 
     def __call__(self, kind, value, *, parent=None):
@@ -122,6 +124,11 @@ class TurnJournal:
             )
         else:
             self.emit(kind, value)
+        if kind == "usage":
+            # Antigravity emits its authoritative aggregate through this path.
+            self.aggregate_recorded = True
+            if self.meter:
+                self.meter.observe(json.loads(value))
 
     def detail(self, kind, data, raw=None):
         if not self.remaining:
@@ -147,7 +154,12 @@ class TurnJournal:
 
     def finish(self):
         self.events.finish()
-        if usage := self.accounting.finish():
+        if self.aggregate_recorded:
+            return
+        usage = self.accounting.finish()
+        if self.meter and not usage and self.meter.failure:
+            usage = {"partial": True}
+        if usage:
             if model := usage.get("model"):
                 usage["model"] = self.endpoint.redact(str(model))[:256]
             self.store.emit(self.sid, self.number, "usage", encode(usage), visibility="full")

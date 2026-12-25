@@ -23,6 +23,8 @@ For a quiet PTY turn, ask the operator to inspect `agp attach ID -i`. The provid
 | Tool denied | Read recent `denied` events. Use permitted tools or report the blocked action. Headless provider permissions may differ from the interactive client. |
 | Missing tool output | Try `agp logs ID --detail full --json`. Check `data.truncated`, the turn limit and the backend. A running command may only report a final result. PTY hooks and older journals can lack tool detail. |
 | Missing usage | Check the pinned turn with `wait`. Providers may omit fields, and a resumed session may lack an earlier counter for comparison. Treat absent counters as unknown. |
+| `budget_exceeded` | Inspect the failed turn's `usage` and `show` for remaining shared funds. Check files before resuming. A shared overrun stops active workers in that subtree. Never start a replacement to evade the cap. |
+| `budget_unavailable` | The provider omitted required counters. Missing shared usage can prevent further dispatch. Inspect the failed turn and report the gap to the operator. |
 | Codex sandbox could not start | Inspect partial work and report the host error. Check Bubblewrap, user namespaces, Landlock and seccomp. AGP never escalates or replays the prompt. |
 | Bypass unavailable | The operator must explicitly opt in at daemon startup on an isolated host. Changing a client's environment cannot update a running daemon. |
 | PTY waiting in bypass mode | Check `agp attach ID -i` for first-run setup, sign-in or Claude workspace trust. After onboarding, agy receives session-only trust for the working directory. Claude skips the bypass warning. |

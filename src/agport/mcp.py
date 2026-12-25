@@ -83,6 +83,26 @@ TOOLS = {
                 "exclusiveMinimum": 0,
                 "description": "Interrupt each turn after this many seconds",
             },
+            "max_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Token limit per turn. See budget_enforcement in providers.",
+            },
+            "max_cost_usd": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Claude cost limit in USD per turn.",
+            },
+            "max_session_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Cumulative token limit shared with all descendants.",
+            },
+            "max_session_cost_usd": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Cumulative Claude USD limit shared with all descendants.",
+            },
             "max_children": {
                 **NUMBER,
                 "description": "Maximum open direct AGP children. Zero disables delegation.",

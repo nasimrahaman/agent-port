@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import __version__, context, permissions, session_skills
 from .adapters import ADAPTERS
+from .budgets import BudgetExceeded
 from .common import MAX_FRAME, PortError, frame, home, select_backend
 from .endpoints import Endpoints
 from .event_mapping import CODEX_METHODS
@@ -98,6 +99,8 @@ def claude_command(session, spec, server, hint, effort):
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
     argv = ["claude", *spec.argv]
+    if "turn_budget_usd" in session:
+        argv.extend(["--max-budget-usd", session["turn_budget_usd"]])
     mode = session.get("permission_mode")
     if mode == "bypass":
         argv.append("--dangerously-skip-permissions")
@@ -615,7 +618,7 @@ class Codex:
                 channel=channel,
                 permission_mode=session.get("permission_mode"),
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, BudgetExceeded):
             with suppress(OSError, asyncio.TimeoutError):
                 await asyncio.wait_for(
                     write(
