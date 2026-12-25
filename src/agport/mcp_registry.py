@@ -194,11 +194,12 @@ def select(registry, names, parent=None):
     return {name: registry[name] for name in names}
 
 
-def resolve(selected):
-    """Resolve the current worker's references in the daemon, never in the caller."""
+def resolve(selected, environ=None):
+    """Resolve references from the worker launcher's environment."""
+    environ = os.environ if environ is None else environ
     values = {}
     for ref in references(selected):
-        value = os.getenv(ref)
+        value = environ.get(ref)
         if not value or not value.isprintable() or len(value) > 8192:
             raise PortError(f"Missing or invalid MCP variable {ref} in daemon environment")
         values[ref] = value

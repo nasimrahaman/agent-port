@@ -112,6 +112,7 @@ class Client:
         max_session_tokens=None,
         max_session_cost_usd=None,
         max_children=None,
+        no_agp_tools=None,
         add_dirs=None,
         endpoint=None,
         base_url=None,
@@ -152,6 +153,7 @@ class Client:
             "max_session_tokens": max_session_tokens,
             "max_session_cost_usd": max_session_cost_usd,
             "max_children": max_children,
+            "no_agp_tools": no_agp_tools,
             "add_dirs": add_dirs,
         }
         options = {k: v for k, v in options.items() if v is not None}

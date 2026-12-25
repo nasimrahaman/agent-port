@@ -7,7 +7,7 @@ AGP both **serves tools** for managing sessions and **assigns other servers** to
 ## Change AGP's tool surface
 
 1. [`mcp.py`](../src/agport/mcp.py) implements the stdio server. `TOOLS` and `NATIVE_TOOLS` define schemas, `catalog` specializes them for the caller, `invoke` dispatches to [`Client`](../src/agport/client.py), and `handle` wraps JSON-RPC replies. Keep stdout clean for the protocol.
-2. `agp mcp` serves the operator. `--native` adds access to [external conversations](native_sessions.md). [`providers.launch`](../src/agport/providers.py) injects a separate `python -m agport.mcp` command into coding workers with `--home`, `--parent` and assigned names. The scoped catalog includes `report`, excludes operator-only tools and limits what `new` advertises.
+2. `agp mcp` serves the operator. `--native` adds access to [external conversations](native_sessions.md). [`providers.agp_tools`](../src/agport/providers.py) supplies a separate `python -m agport.mcp` command with `--home`, `--parent` and assigned names for managed coding workers. The scoped catalog includes `report`, excludes operator-only tools and limits what `new` advertises. `new --no-agp-tools` and foreground `run` skip injection. These workers may still use native skills and explicitly selected MCP servers.
 3. [`Port.dispatch`](../src/agport/daemon.py) and [`validate_options`](../src/agport/options.py) enforce scope even if a caller bypasses the catalog. `max_children=0` prevents creation. The AGP server remains available, including progress reporting. Test direct invocation as well as schema visibility.
 
 ## Trace a named MCP server

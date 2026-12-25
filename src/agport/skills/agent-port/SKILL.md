@@ -23,7 +23,7 @@ Operator `agp wait REF -t 60` reads native replies. Add `--next` for a new one. 
 
 Check `agp context ID --json`. Claude/Codex exec or protocol can run `agp compact ID --wait`.
 
-`agp new` starts a root. Injected `new` or `parent.spawn(...)` starts a child. `agp status` shows upgrades.
+Operator `agp run claude -p - --stream-json` runs one turn without a daemon. Save `native_id`. Injected `new` starts a child.
 
 Injected MCP sees descendants only. Pass IDs as `session`. Repeat `wait` on `running` or `queued`. Use `report(state="blocked", summary="Need test data")` or report `needs-input`, `working` or `done`.
 

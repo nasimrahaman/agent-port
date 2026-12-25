@@ -7,6 +7,8 @@ the answer from a different process. Agents can do the same for their own childr
 and a read-only dashboard. It runs Claude Code, Codex and Antigravity (`agy`)
 through their native interfaces. The standard installation includes `websockets` for live Codex control.
 Use [SSH](#run-agp-over-ssh) to supervise a port on another machine.
+Use [`agp run`](#run-one-turn-in-the-foreground) when your application owns the
+process lifetime and needs a fresh environment for each turn.
 
 ## Try it in a minute
 
@@ -95,6 +97,67 @@ A session has a stable ID, an optional name, a workspace, and numbered turns.
 `new` and `send` normally return the ID immediately. The next send resumes
 the provider conversation. Only one turn can run per session. Different
 sessions run concurrently.
+
+## Run one turn in the foreground
+
+`agp run` starts a provider in the caller's environment, streams or prints its
+answer and exits. It creates no managed session, daemon, journal or AGP MCP
+server. Use this inside a sandbox or job runner. The caller owns cancellation,
+serialization of turns and storage of the native ID.
+
+```sh
+printf '%s' 'Check the input files' | agp run claude -p - --stream-json \
+  --tools Read,Bash --strict-mcp --max-cost-usd 0.50 --max-runtime 300
+agp run codex -p 'Summarize the failing tests' --ephemeral --json
+agp run agy -p 'Summarize the project' --json
+```
+
+Use `-C DIR` and select the model or effort independently on each call.
+`exec` and `protocol` use the same defaults as managed sessions. Both release
+the process after one turn. For sensitive prompts use `-p -` and avoid agy
+`exec`, which passes the prompt to the provider as a process argument.
+
+```python
+from agport import run
+
+first = run("claude", "Review the changes", allowed_tools=["Read", "Bash"])
+if first["is_error"] or not first["native_id"]:
+    raise RuntimeError(first["error"] or "Missing native session ID")
+followup = run("claude", "Which file should I start with?", resume=first["native_id"])
+print(followup["result"])
+```
+
+- For async applications use `await agport.arun(provider, prompt, ...)`. Both
+  APIs accept a synchronous `on_event(dict)` callback and return the final
+  result object. Cancelling the coroutine stops the worker and propagates
+  `CancelledError`. The CLI handles SIGINT, SIGTERM and SIGHUP. A runtime
+  limit interrupts the process and exits 124.
+- `--json` prints the terminal object. `--stream-json` flushes one JSON object
+  per line with `type`, `kind`, `seq` and `at`. Read `tool_call` and `tool_output`
+  payloads from `data` and match `call_id`. The last event has `type="result"`,
+  `status`, `is_error`, `result` (text), `error`, `exit_code`, `native_id` and
+  `usage`. Check status even on JSON output. `--output-schema FILE` adds the
+  validated object under `structured_output` on success. A resumed turn's
+  usage can be partial when only cumulative counters are available.
+- Run `agp run PROVIDER --resume NATIVE_ID -p "follow up"` with the same
+  account and workspace. Only resume a conversation you own with no other
+  writer. Claude and agy also accept `--continue` for the latest conversation.
+  `--no-session-persistence` (alias `--ephemeral`, Python `persist_session=False`)
+  works on Claude exec and new Codex threads. Discard IDs from ephemeral runs.
+  Antigravity rejects this option. Providers can maintain other files or logs.
+- Each run re-reads the environment and endpoint configuration. Python `env`
+  overlays strings or unsets names with `None` without changing `os.environ`.
+  Other providers' API keys are filtered unless explicitly supplied in `env`
+  or selected with `--pass-env OPENAI_API_KEY`. Use `--secret-env NAME`
+  (Python `secret_env=["NAME"]`) for additional values to redact. AGP masks
+  known credentials and common secret variable names. Redaction cannot cover
+  arbitrary transformations or the provider's own storage. Treat the stream
+  as sensitive. Secrets belong in the environment, never command arguments.
+- Foreground execution is operator-only. `--no-agp-tools` is implicit. Native
+  skills and named MCP servers work. Use `--strict-mcp` on Claude to exclude
+  ambient servers. For authorized bypass in an isolated sandbox, set
+  `AGP_ALLOW_BYPASS=1` in the launching environment and request `--permission-mode bypass`.
+  For PTYs, delegation, shared budgets or work that outlives the caller, use `agp new`.
 
 ## Run AGP over SSH
 
@@ -419,6 +482,7 @@ reapplies them on resume. The next ordinary turn in this example uses `high`.
 | `--output-schema FILE` | Require each `exec` or `protocol` answer to match a JSON object schema. AGP reads the file once and stores its contents. |
 | `--max-runtime SECONDS` | Interrupt each turn at its wall-clock limit, including provider startup. A waiter's `--timeout` only stops waiting. |
 | `--max-children N` | Cap open direct AGP children. Use 0 to disable AGP delegation. Close finished children to free slots. |
+| `--no-agp-tools` | Omit the injected MCP server and delegation instructions. Sets the child limit to zero and requires native mode for any assigned skills. |
 | `--add-dir DIR` | Request another workspace directory from the provider. Repeat for more directories. Relative paths resolve from the caller's directory. |
 
 Codex, Claude and Antigravity support these options on `exec` and `protocol`. PTY
@@ -448,6 +512,14 @@ effort changes. Codex protocol can also resume to restore automatic
 effort after a one-turn override. With custom instructions, Codex `exec` and `pty` use a
 short-lived local app server to read existing developer instructions
 before launching the provider.
+
+On Claude, `new` and `run` accept `--tools Read,Bash` or repeated
+`--allow-tool NAME` to select and preapprove built-ins. `--tools ""` selects
+none. Repeat `--deny-tool NAME` to exclude named built-ins. Python accepts
+`allowed_tools` and `disallowed_tools` lists. Claude children inherit the
+restrictions. MCP servers are a separate control. Tools such as Bash can
+still run arbitrary commands. Antigravity's allow and deny flags use its
+own permission rules. Codex rejects these flags.
 
 ### Limit token use and cost
 

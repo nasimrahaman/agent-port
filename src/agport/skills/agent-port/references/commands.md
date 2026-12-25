@@ -19,6 +19,12 @@ agp wait "$id" --turn 1 --json
 agp close "$id"
 ```
 
+## Foreground turns
+
+Operators can run `agp run PROVIDER -C DIR -p - --stream-json` with a prompt on stdin. Each call owns one exec or protocol worker, reads the current environment and releases it on completion, interruption or timeout. Choose `--json` for just the terminal object. Check `is_error` and save `native_id` for `--resume NATIVE_ID` with the same provider and workspace. Serialize writers. Claude and agy accept `--continue`. Claude exec and fresh Codex threads accept `--no-session-persistence`. Discard IDs from ephemeral runs.
+
+Use `agport.run(provider, prompt, env=overrides, on_event=consume)` or `await agport.arun(...)`. The synchronous callback receives progress and the terminal dict. Each call accepts a fresh model, credentials and limits. Use `--secret-env NAME` to redact additional secrets. Other providers' API keys require explicit `env` entries or `--pass-env NAME`. Native skills and named MCP servers work. Run creates no daemon, AGP journal or delegation tools. For managed children, tree budgets, PTY or detached work, use `new`.
+
 ## Remote operators
 
 Use `agp -H HOST overview --json` or `Client(remote="HOST")` from an operator shell. Put `-H HOST` before every remote command. Use the same SSH alias or `user@host` for the session's lifetime. Remote paths, provider logins, configuration and the daemon belong to that account. Python requires a compatible `agp` on the remote non-interactive PATH. Children created with `Session.spawn` stay remote. A scoped local agent cannot transfer its `AGP_PARENT` to a different port.
@@ -92,6 +98,8 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--max-session-tokens 200000` | `max_session_tokens=200000` | Token allowance shared across this session, all its turns and its descendants. |
 | `--max-session-cost-usd 3` | `max_session_cost_usd=3` | Shared USD allowance for a Claude tree. Alias `--max-session-budget-usd`. |
 | `--max-children 0` | `max_children=0` | Maximum open direct AGP children. Zero makes a leaf. Closing a child frees a slot. |
+| `--no-agp-tools` | `no_agp_tools=True` | Omit AGP MCP and delegation instructions, disable children. Implicit on `run`. |
+| `--tools Read,Bash` | `allowed_tools=["Read", "Bash"]` | Select and preapprove Claude built-ins on `new` or `run`. Use `--tools ""` for none. Repeat `--deny-tool NAME` for exclusions. MCP is separate. |
 | `--add-dir /path` | `add_dirs=["/path"]` | Request additional workspace directories from the provider. Repeat the flag for multiple paths. Prefer absolute paths. |
 | `--endpoint team` | `endpoint="team"` | Select a named provider profile in the private `$AGP_HOME/config.toml`. Same-provider children inherit their parent's selection. |
 | `--allow-endpoint codex:reviews` | `allow_endpoints=["codex:reviews"]` | Grant children an alternative profile. Repeat to grant more. Omit the prefix for the same provider. Children can pass along a subset. |
