@@ -64,6 +64,9 @@ class Client:
         skills=None,
         skill_mode=None,
         mcp=None,
+        strict_mcp=None,
+        allowed_mcp_tools=None,
+        denied_mcp_tools=None,
         output_schema=None,
         max_runtime=None,
         max_tokens=None,
@@ -117,6 +120,9 @@ class Client:
             "skills": session_skills.paths(skills, scoped=bool(self.parent)),
             "skill_mode": skill_mode,
             "mcp": mcp,
+            "strict_mcp": strict_mcp,
+            "allowed_mcp_tools": allowed_mcp_tools,
+            "denied_mcp_tools": denied_mcp_tools,
             "output_schema": output_schema,
             "max_runtime": max_runtime,
             "max_tokens": max_tokens,
@@ -205,7 +211,17 @@ class Client:
         skills=None,
         skill_mode=None,
         mcp=None,
+        strict_mcp=None,
+        allowed_mcp_tools=None,
+        denied_mcp_tools=None,
     ):
+        # Older daemons ignore unknown adoption arguments. Check before
+        # recording an owner with fewer restrictions than the caller requested.
+        if strict_mcp or allowed_mcp_tools is not None or denied_mcp_tools is not None:
+            provider = self.providers().get(ref.partition(":")[0], {})
+            target = provider.get("backends", {}).get(backend or provider.get("default"), {})
+            if "allowed_mcp_tools" not in target.get("session_options", []):
+                raise PortError("MCP controls unavailable. Check the daemon version and backend")
         return self.call(
             "adopt",
             session=ref,
@@ -215,6 +231,9 @@ class Client:
             skills=session_skills.paths(skills),
             skill_mode=skill_mode,
             mcp=mcp,
+            strict_mcp=strict_mcp,
+            allowed_mcp_tools=allowed_mcp_tools,
+            denied_mcp_tools=denied_mcp_tools,
         )
 
     def context(self, session):
@@ -397,6 +416,9 @@ class Session:
         skills=None,
         skill_mode=None,
         mcp=None,
+        strict_mcp=None,
+        allowed_mcp_tools=None,
+        denied_mcp_tools=None,
     ):
         client = client or Client()
         row = client.adopt(
@@ -407,6 +429,9 @@ class Session:
             skills=skills,
             skill_mode=skill_mode,
             mcp=mcp,
+            strict_mcp=strict_mcp,
+            allowed_mcp_tools=allowed_mcp_tools,
+            denied_mcp_tools=denied_mcp_tools,
         )
         return cls(row["id"], client=client)
 

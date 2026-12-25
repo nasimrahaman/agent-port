@@ -76,6 +76,9 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | `--skill DIR` | `skills=["./skills/review"]` | Assign a skill on `new` or `adopt`. Repeat for more. Children can pass along selected names. |
 | `--skill-mode mcp` | `skill_mode="mcp"` | Select AGP's compatibility reader. The default for new assignments is `native`. |
 | `--mcp docs` | `mcp=["docs"]` | Assign a registered MCP server on `new` or `adopt`. Repeat for more. |
+| `--strict-mcp` | `strict_mcp=True` | Opt in to Claude's exclusion of user, project and plugin MCP servers. Inherited by children. Unsupported providers reject it. |
+| `--allow-mcp-tool docs.search` | `allowed_mcp_tools=["docs.search"]` | Limit `docs` to the given exact names. Repeat for more. |
+| `--deny-mcp-tool docs.edit` | `denied_mcp_tools=["docs.edit"]` | Block calls even if preapproved. Repeat for more. |
 | `--output-schema FILE` | `output_schema={"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` | Request and validate a JSON object every turn. Read `output` from the completed turn. Use `exec` or `protocol`. |
 | `--max-runtime 600` | `max_runtime=600` | Positive seconds until AGP interrupts each turn, including provider startup. |
 | `--max-tokens 80000` | `max_tokens=80000` | Stop a turn after reported token usage exceeds the limit. Codex exec can report only at completion. |
@@ -111,7 +114,10 @@ Read `effective_permission_mode` on the turn. A match confirms the request. If t
 - Operators can look up aliases with `agp mcp ls --json` or standalone MCP `list_mcp()`. Registration is local to `$AGP_HOME/config.toml`, mode 0600. Bare `agp mcp` serves AGP's own stdio tools.
 - To register a trusted command, use `agp mcp add postgres --env DATABASE_URI=POSTGRES_URI -- /absolute/path/to/server`. Put arguments after the executable. For Streamable HTTP, use `agp mcp add docs --url https://docs.example.org/mcp --bearer-token-env DOCS_TOKEN`. Reference daemon startup variables by name. Never include secret values in commands. Registration neither installs nor starts a server.
 - Use `agp new codex --mcp postgres --mcp docs`, `Session.create("codex", mcp=["postgres", "docs"])` or `new(provider="codex", mcp=["postgres","docs"])`. Only use assigned names in a child, e.g. `parent.spawn("agy", mcp=["docs"])`. Injected `new` enumerates the available subset. Omission delegates none.
-- AGP reloads definitions on each turn. `agp mcp remove NAME` makes future turns using that name fail until restored. Provider tool permissions apply. The operator can preapprove every tool on a trusted server with `--approve-tools` at registration. This affects all its sessions. Use a scoped account.
+- Operators can pass repeatable `--header-env X-Api-Key=DOCS_KEY` for HTTP headers. Use only environment variable names. Avoid combining a custom Authorization header with a bearer token.
+- At registration use `--allow-tool search` to expose only named tools or `--deny-tool edit` to block selected tools. `--approve-tool search` requests unattended calls to one tool. `--approve-tools` requests approval for all available tools. Provider permissions still apply.
+- Session filters on `new` or `adopt` can only narrow an assigned alias. Children inherit restrictions on delegated servers. Filtered HTTP servers need explicit authentication if required. The local MCP relay checks tool discovery and calls. Other connections, prompts, resources and built-in tools are outside this policy.
+- AGP reloads definitions on each turn. `agp mcp remove NAME` makes future turns using that name fail until restored. Use a scoped account.
 
 ## Session skills
 

@@ -30,6 +30,8 @@ class Launch:
     codex_server: list[str] | None = None
     servers: dict = field(default_factory=dict)
     approved: list[str] = field(default_factory=lambda: ["agp"])
+    approved_tools: dict[str, list[str]] = field(default_factory=dict)
+    denied_tools: dict[str, list[str]] = field(default_factory=dict)
 
 
 def write_config(path, data):
@@ -41,15 +43,35 @@ def write_config(path, data):
 def configure_mcp(provider, spec, definitions):
     for name, definition in definitions.items():
         server = definition.copy()
-        if server.pop("approve_tools", False):
+        approval = server.pop("approve_tools", False)
+        if isinstance(approval, list):
+            spec.approved_tools[name] = [
+                t
+                for t in approval
+                if t in server.get("allowed_tools", approval)
+                and t not in server.get("denied_tools", ())
+            ]
+        elif approval:
             spec.approved.append(name)
-        if "url" in server:
+        if denied := server.get("denied_tools"):
+            spec.denied_tools[name] = denied
+        if "allowed_tools" in server or "denied_tools" in server:
+            # Authorize calls at the MCP boundary even in bypass mode. Only
+            # the relay gets this server's headers or environment.
+            if not spec.workspace:
+                spec.workspace = tempfile.TemporaryDirectory(prefix="agp-mcp-")
+            path = Path(spec.workspace.name) / f"{name}.filter.json"
+            write_config(path, server)
+            script = Path(__file__).with_name("_mcp_filter.py")
+            server = {"command": sys.executable, "args": ["-I", str(script), str(path)]}
+            if provider == "codex":
+                # The relay can take longer to start than Codex's optional server grace period.
+                server["required"] = True
+        elif "url" in server:
             if provider == "claude":
                 server["type"] = "http"
             elif provider == "agy":
                 server["serverUrl"] = server.pop("url")
-            if token := server.pop("token", None):
-                server["headers"] = {"Authorization": f"Bearer {token}"}
         spec.servers[name] = server
 
 
@@ -81,9 +103,9 @@ def launch(session, *, schema_path=None, endpoint=None, prompt=None):
         if not Path(folder).is_dir() or str(Path(folder).resolve()) != folder:
             raise PortError(f"Extra directory changed or unavailable: {folder}")
     spec = Launch(endpoint.args.copy(), session["cwd"], env)
-    configure_mcp(session["provider"], spec, endpoint.mcp_servers)
     adapter = ADAPTERS[session["provider"]]
     try:
+        configure_mcp(session["provider"], spec, endpoint.mcp_servers)
         spec.argv = adapter.command(
             {**session, "backend": backend}, spec, server, hint, effort, schema_path, prompt
         )
@@ -99,6 +121,8 @@ def claude_command(session, spec, server, hint, effort):
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
     argv = ["claude", *spec.argv]
+    if session.get("strict_mcp"):
+        argv.append("--strict-mcp-config")
     if "turn_budget_usd" in session:
         argv.extend(["--max-budget-usd", session["turn_budget_usd"]])
     mode = session.get("permission_mode")
@@ -113,7 +137,7 @@ def claude_command(session, spec, server, hint, effort):
     if backend != "pty":
         argv.extend(["--verbose", "--output-format", "stream-json"])
     config = {"mcpServers": {"agp": server, **spec.servers}}
-    if session_skills.native(session) or spec.servers:
+    if not spec.workspace and (session_skills.native(session) or spec.servers):
         spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="claude-")
     if spec.servers:
         path = Path(spec.workspace.name) / "mcp.json"
@@ -126,6 +150,11 @@ def claude_command(session, spec, server, hint, effort):
             hint + ("\n\n" + instructions if instructions else ""),
             "--allowedTools",
             *(f"mcp__{name}__*" for name in spec.approved),
+            *(
+                f"mcp__{name}__{tool}"
+                for name, tools in spec.approved_tools.items()
+                for tool in tools
+            ),
         ]
     )
     if session["native_id"]:
@@ -157,7 +186,9 @@ def codex_command(session, spec, server, effort, schema_path):
     directories = session.get("add_dirs", [])
     remote = backend == "pty" or (session_skills.native(session) and backend == "exec")
     mode = session.get("permission_mode")
-    if remote or any(s.get("env") or s.get("headers") for s in spec.servers.values()):
+    if not spec.workspace and (
+        remote or any(s.get("env") or s.get("headers") for s in spec.servers.values())
+    ):
         spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
     overrides = []
     for name, entry in {"agp": server, **spec.servers}.items():
@@ -177,6 +208,9 @@ def codex_command(session, spec, server, effort, schema_path):
             entry["default_tools_approval_mode"] = "approve"
         # CLI overrides take TOML values. Strings and arrays of strings are JSON-compatible.
         fields = ",".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in entry.items())
+        if approved := spec.approved_tools.get(name):
+            rules = ",".join(json.dumps(tool) + '={approval_mode="approve"}' for tool in approved)
+            fields += ",tools={" + rules + "}"
         overrides.extend(["-c", f"mcp_servers.{name}={{" + fields + "}"])
     overrides.extend(spec.argv)
     if backend == "protocol":

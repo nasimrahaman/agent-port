@@ -259,7 +259,9 @@ class Endpoints:
         config, registry = self.read()
         select(config, provider, options, parent)
         if "mcp" in options:
-            options["mcp"] = list(mcp_registry.select(registry, options["mcp"], parent))
+            selected = mcp_registry.select(registry, options["mcp"], parent)
+            mcp_registry.restrict(selected, options)
+            options["mcp"] = list(selected)
         if "api_key_env" in options:
             self.references.add(options["api_key_env"])
 
@@ -306,7 +308,9 @@ class Endpoints:
                     endpoint.env.pop(name, None)
         if session.get("mcp"):
             selected = mcp_registry.select(registry, session["mcp"])
-            endpoint.mcp_servers, values = mcp_registry.resolve(selected)
+            endpoint.mcp_servers, values = mcp_registry.resolve(
+                mcp_registry.restrict(selected, session)
+            )
             endpoint.secrets = tuple(
                 sorted(set(endpoint.secrets).union(values), key=len, reverse=True)
             )

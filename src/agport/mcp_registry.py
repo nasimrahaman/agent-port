@@ -11,6 +11,121 @@ from .config import VARIABLE, host, matches, parse, private_file
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"\$\{(" + VARIABLE.pattern + r")\}")
+TOOL = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+HEADER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,126}")
+RESERVED = {
+    "host",
+    "content-length",
+    "connection",
+    "transfer-encoding",
+    "upgrade",
+    "te",
+    "trailer",
+    "proxy-authorization",
+    "proxy-connection",
+    "keep-alive",
+    "content-type",
+    "accept",
+    "mcp-session-id",
+    "mcp-protocol-version",
+    "last-event-id",
+}
+POLICY = {"allowed_tools", "denied_tools", "approve_tools"}
+
+
+def validate_tools(spec):
+    for key in POLICY & spec.keys():
+        names = spec[key]
+        if key == "approve_tools" and type(names) is bool:
+            continue
+        if not isinstance(names, list) or not names or not all(matches(TOOL, t) for t in names):
+            raise PortError(f"Expected nonempty {key} with exact MCP tool names")
+        if len(set(names)) != len(names):
+            raise PortError(f"Duplicate MCP tool in {key}")
+    allowed = set(spec.get("allowed_tools", []))
+    denied = set(spec.get("denied_tools", []))
+    approved = spec.get("approve_tools")
+    if allowed & denied:
+        raise PortError("Cannot both allow and deny an MCP tool")
+    if isinstance(approved, list) and (
+        denied.intersection(approved) or (allowed and set(approved) - allowed)
+    ):
+        raise PortError("Cannot approve a filtered MCP tool")
+
+
+def by_server(names):
+    result = {}
+    if names is None:
+        return result
+    if not isinstance(names, list) or not names:
+        raise PortError("Expected a nonempty list of SERVER.TOOL names")
+    for item in names:
+        name, _, tool = item.partition(".") if isinstance(item, str) else ("", "", "")
+        if not matches(NAME, name) or not matches(TOOL, tool):
+            raise PortError("Expected an exact MCP tool name in SERVER.TOOL form")
+        result.setdefault(name, set()).add(tool)
+    return result
+
+
+def session_tools(options, parent):
+    """Keep delegated restrictions even when the child omits them."""
+    denied = by_server(options.get("denied_mcp_tools"))
+    for key in ("allowed_mcp_tools", "denied_mcp_tools"):
+        current = denied if key == "denied_mcp_tools" else by_server(options.get(key))
+        inherited = by_server((parent or {}).get(key))
+        if not current and not inherited:
+            continue
+        names = options.get("mcp", [])
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise PortError("Expected a list of MCP servers")
+        if current.keys() - set(names):
+            raise PortError(f"{key} requires assigning the named MCP server with --mcp")
+        for name in inherited.keys() & set(names):
+            if key == "denied_mcp_tools":
+                current.setdefault(name, set()).update(inherited[name])
+            elif name not in current:
+                # Denying part of a parent's allowlist is a valid narrowing.
+                current[name] = inherited[name] - denied.get(name, set())
+                if not current[name]:
+                    raise PortError(f"No tools left on {name}. Omit the server instead")
+            elif not current[name] <= inherited[name]:
+                raise PortError("Children cannot expand the parent's allowed MCP tools")
+        if current:
+            options[key] = sorted(f"{n}.{t}" for n, tools in current.items() for t in tools)
+
+
+def restrict(selected, session):
+    """Reapply registry limits on every turn, including after a hot reload."""
+    allowed = by_server(session.get("allowed_mcp_tools"))
+    denied = by_server(session.get("denied_mcp_tools"))
+    result = {}
+    for name, spec in selected.items():
+        server = spec.copy()
+        blocked = denied.get(name, set()).union(spec.get("denied_tools", ()))
+        if name in allowed:
+            grant = set(spec.get("allowed_tools", allowed[name]))
+            if allowed[name] - grant or allowed[name] & blocked:
+                raise PortError(f"Cannot allow a restricted MCP tool on {name}")
+            server["allowed_tools"] = sorted(allowed[name])
+        if blocked:
+            server["denied_tools"] = sorted(blocked)
+        result[name] = server
+    return result
+
+
+def validate_headers(spec):
+    headers = spec.get("header_env", {})
+    if not isinstance(headers, dict):
+        raise PortError("Expected MCP header_env to map header names to variable names")
+    used = {"authorization"} if "bearer_token_env" in spec else set()
+    for name, ref in headers.items():
+        if (
+            not matches(HEADER, name)
+            or name.lower() in RESERVED | used
+            or not matches(VARIABLE, ref)
+        ):
+            raise PortError("Invalid, reserved or duplicate MCP header or variable name")
+        used.add(name.lower())
 
 
 def validate(registry):
@@ -20,19 +135,23 @@ def validate(registry):
         # Double underscores separate Claude's server name from the tool name.
         if not matches(NAME, name) or "__" in name or name.lower() == "agp":
             raise PortError("Invalid MCP name. Use letters, numbers, - or _ and avoid agp and __")
-        if not isinstance(spec, dict) or type(spec.get("approve_tools", False)) is not bool:
-            raise PortError("Expected an MCP table with optional boolean approve_tools")
+        if not isinstance(spec, dict):
+            raise PortError("Expected an MCP server table")
+        validate_tools(spec)
         if "url" in spec:
-            if spec.keys() - {"url", "bearer_token_env", "approve_tools"}:
-                raise PortError("HTTP MCP servers accept url, bearer_token_env and approve_tools")
+            if spec.keys() - POLICY - {"url", "bearer_token_env", "header_env"}:
+                raise PortError(
+                    "HTTP MCP servers accept url, bearer_token_env, header_env and tool settings"
+                )
+            validate_headers(spec)
             host(spec["url"])
             if "${" in spec["url"]:
                 raise PortError("Use a literal MCP URL and bearer_token_env for authentication")
             if "bearer_token_env" in spec and not matches(VARIABLE, spec["bearer_token_env"]):
                 raise PortError("Expected an environment variable name for bearer_token_env")
             continue
-        if spec.keys() - {"command", "args", "env", "approve_tools"}:
-            raise PortError("Stdio MCP servers accept command, args, env and approve_tools")
+        if spec.keys() - POLICY - {"command", "args", "env"}:
+            raise PortError("Stdio MCP servers accept command, args, env and tool settings")
         command = spec.get("command")
         args = spec.get("args", [])
         if (
@@ -59,6 +178,7 @@ def references(registry):
     for spec in registry.values():
         if "bearer_token_env" in spec:
             yield spec["bearer_token_env"]
+        yield from spec.get("header_env", {}).values()
         for ref in spec.get("env", {}).values():
             yield ref[2:-1]
 
@@ -87,8 +207,13 @@ def resolve(selected):
         server = spec.copy()
         if env := server.pop("env", {}):
             server["env"] = {k: values[ref[2:-1]] for k, ref in env.items()}
+        headers = {k: values[ref] for k, ref in server.pop("header_env", {}).items()}
         if "bearer_token_env" in spec:
-            server["token"] = values[server.pop("bearer_token_env")]
+            headers["Authorization"] = "Bearer " + values[server.pop("bearer_token_env")]
+        if headers:
+            if any(not v.isascii() or v != v.strip() for v in headers.values()):
+                raise PortError("Invalid MCP HTTP header value")
+            server["headers"] = headers
         result[name] = server
     return result, values.values()
 
@@ -98,6 +223,7 @@ def describe(name, spec):
         "name": name,
         "transport": "http" if "url" in spec else "stdio",
         "approve_tools": spec.get("approve_tools", False),
+        **{k: spec[k] for k in ("allowed_tools", "denied_tools") if k in spec},
     }
 
 
@@ -109,12 +235,31 @@ def listing():
     return [describe(name, registry[name]) for name in sorted(registry)]
 
 
-def definition(command, url, env, bearer_token_env, approve_tools):
+def definition(
+    command,
+    url,
+    env,
+    bearer_token_env,
+    approve_tools,
+    *,
+    header_env=(),
+    allowed_tools=None,
+    denied_tools=None,
+):
     if bool(command) == (url is not None):
         raise PortError("Specify either --url URL or -- COMMAND [ARG ...]")
     spec = {"url": url} if url is not None else {"command": command[0], "args": command[1:]}
     if approve_tools:
-        spec["approve_tools"] = True
+        spec["approve_tools"] = approve_tools
+    if allowed_tools:
+        spec["allowed_tools"] = allowed_tools
+    if denied_tools:
+        spec["denied_tools"] = denied_tools
+    for binding in header_env:
+        key, sep, source = binding.partition("=")
+        if not sep or key in spec.setdefault("header_env", {}):
+            raise PortError("Expected unique --header-env HEADER=VARIABLE")
+        spec["header_env"][key] = source
     if bearer_token_env is not None:
         spec["bearer_token_env"] = bearer_token_env
     for binding in env:

@@ -22,6 +22,21 @@ MCP_SERVERS = {
     "items": TEXT,
     "description": "Registered MCP server names to assign. See list_mcp. Omit for none.",
 }
+MCP_CONTROLS = {
+    "strict_mcp": {**BOOL, "description": "Ignore ambient MCP configuration (Claude only)."},
+    "allowed_mcp_tools": {
+        "type": "array",
+        "items": TEXT,
+        "minItems": 1,
+        "description": "Restrict listed servers to these exact SERVER.TOOL names.",
+    },
+    "denied_mcp_tools": {
+        "type": "array",
+        "items": TEXT,
+        "minItems": 1,
+        "description": "Hide and block exact SERVER.TOOL names.",
+    },
+}
 SKILLS = {
     "type": "array",
     "items": TEXT,
@@ -74,6 +89,7 @@ TOOLS = {
             },
             "skills": SKILLS,
             "mcp": MCP_SERVERS,
+            **MCP_CONTROLS,
             "output_schema": {
                 "type": "object",
                 "description": "JSON Schema for each answer (object, exec or protocol)",
@@ -264,6 +280,7 @@ NATIVE_TOOLS = {
             "permission_mode": PERMISSION_MODE,
             "skills": SKILLS,
             "mcp": MCP_SERVERS,
+            **MCP_CONTROLS,
             "skill_mode": SKILL_MODE,
         },
     ),
@@ -305,6 +322,9 @@ def catalog(client, *, native=False, skill_names=(), skill_mode="mcp", mcp_names
                     "items": {**TEXT, "enum": list(mcp_names)},
                     "description": "Delegate selected MCP servers by name. Omit for none.",
                 }
+            else:
+                fields.pop("allowed_mcp_tools")
+                fields.pop("denied_mcp_tools")
             if skill_names:
                 fields["skills"] = {
                     "type": "array",
@@ -413,6 +433,7 @@ def invoke(client, name, args, *, native=False, **skills):
             skills=args.get("skills"),
             skill_mode=args.get("skill_mode"),
             mcp=args.get("mcp"),
+            **{k: args[k] for k in MCP_CONTROLS if k in args},
         )
     if name == "context":
         if ":" in args["session"] and (not native or client.parent):

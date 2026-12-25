@@ -110,9 +110,14 @@ def command(session, spec, server, hint, effort, prompt):
     if permission := session.get("tool_permission"):
         settings["toolPermission"] = permission
     allow = [f"mcp({name}/*)" for name in spec.approved]
+    allow.extend(f"mcp({name}/{t})" for name, tools in spec.approved_tools.items() for t in tools)
     allow.extend(session.get("allowed_tools", []))
     settings["permissions"] = {"allow": allow}
-    if deny := session.get("disallowed_tools"):
+    # agy can prompt for a guessed tool before consulting the server's catalog.
+    # Apply explicit denies locally as well as at the relay.
+    deny = [f"mcp({name}/{t})" for name, tools in spec.denied_tools.items() for t in tools]
+    deny.extend(session.get("disallowed_tools", []))
+    if deny:
         settings["permissions"]["deny"] = deny
     argv.extend(["--settings", json.dumps(settings, ensure_ascii=False)])
     for path in session.get("add_dirs", []):
@@ -121,7 +126,8 @@ def command(session, spec, server, hint, effort, prompt):
     # In 1.6 --settings rejects mcpServers. An extra workspace loads the
     # documented .agents files without touching the user's repo or home.
     extra = servers(session.get("mcp_config"), session.get("mcp", ()))
-    spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="agy-")
+    if not spec.workspace:
+        spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="agy-")
     config = Path(spec.workspace.name) / ".agents"
     (config / "rules").mkdir(parents=True)
     if session_skills.native(session):

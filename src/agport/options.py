@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from . import permissions, session_skills
+from . import mcp_registry, permissions, session_skills
 from .adapters import ADAPTERS
 from .common import BUDGET_KEYS, EFFORTS, PortError, session_options
 
@@ -64,6 +64,14 @@ def validate_answer(schema, answer):
 
 async def validate_options(provider, backend, parent, child_limit, options):
     options = {k: v for k, v in options.items() if v is not None}
+    if "strict_mcp" in options and type(options["strict_mcp"]) is not bool:
+        raise PortError("strict_mcp must be a boolean")
+    if parent and parent.get("strict_mcp"):
+        if options.get("strict_mcp") is False:
+            raise PortError("Children cannot disable strict_mcp")
+        options["strict_mcp"] = True
+    elif not options.get("strict_mcp"):
+        options.pop("strict_mcp", None)
     for key in BUDGET_KEYS:
         if parent and key in parent:
             options.setdefault(key, parent[key])
@@ -80,6 +88,7 @@ async def validate_options(provider, backend, parent, child_limit, options):
     unsupported = options.keys() - set(session_options(provider, backend))
     if unsupported:
         raise PortError(f"{provider}/{backend} does not support {', '.join(sorted(unsupported))}")
+    mcp_registry.session_tools(options, parent)
     if "permission_mode" in options:
         modes = ADAPTERS[provider].permission_modes
         if options["permission_mode"] not in modes:
