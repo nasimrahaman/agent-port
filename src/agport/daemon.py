@@ -664,9 +664,6 @@ class Port:
             options = await asyncio.to_thread(
                 session_skills.settings, args.get("skills"), args.get("skill_mode")
             )
-        if op == "adopt" and args.get("mcp") is not None:
-            _, registry = self.endpoints.read()
-            options = {**(options or {}), "mcp": list(mcp_registry.select(registry, args["mcp"]))}
         # Decide once under the same lock as explicit adoption and close. A failed
         # live request may already have reached Codex. Never retry it as a resume.
         async with self.registry:
@@ -677,15 +674,27 @@ class Port:
             if item.ref in self.posting:
                 raise PortError("A live message to this session is already in progress")
             if op == "adopt":
-                if (mode := args.get("permission_mode")) is not None:
-                    validated = await validate_options(
-                        item.provider,
-                        select_backend(item.provider, args.get("backend")),
-                        None,
-                        self.children,
-                        {"permission_mode": mode},
-                    )
-                    options = {**(options or {}), **validated}
+                keys = (
+                    "permission_mode",
+                    "strict_mcp",
+                    "mcp",
+                    "allowed_mcp_tools",
+                    "denied_mcp_tools",
+                )
+                mode = args.get("permission_mode")
+                validated = await validate_options(
+                    item.provider,
+                    select_backend(item.provider, args.get("backend")),
+                    None,
+                    self.children,
+                    {k: args.get(k) for k in keys},
+                )
+                if "mcp" in validated:
+                    _, registry = self.endpoints.read()
+                    selected = mcp_registry.select(registry, validated["mcp"])
+                    mcp_registry.restrict(selected, validated)
+                    validated["mcp"] = list(selected)
+                options = {**(options or {}), **validated}
                 if owner:
                     row = self.store.get(owner)
                     if mode is not None and mode != row.get("permission_mode"):
@@ -694,6 +703,9 @@ class Port:
                         raise PortError("Existing session uses a different backend")
                     if args.get("mcp") is not None and options["mcp"] != row.get("mcp", []):
                         raise PortError("Existing session uses different MCP servers")
+                    for key in ("strict_mcp", "allowed_mcp_tools", "denied_mcp_tools"):
+                        if args.get(key) is not None and options.get(key) != row.get(key):
+                            raise PortError(f"Existing session uses different {key}")
                     if args.get("skills") is not None and options.get("skills", []) != row.get(
                         "skills", []
                     ):

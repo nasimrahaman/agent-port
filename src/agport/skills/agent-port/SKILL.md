@@ -5,11 +5,11 @@ description: Coordinate persistent local Codex, Claude Code and Antigravity sess
 
 # Supervise sessions with agent-port
 
-On `new` or `adopt` repeat `--skill DIR` and `--mcp NAME`. Delegate by name.
+On `new` or `adopt` repeat `--skill DIR` and `--mcp NAME`. Claude supports `--strict-mcp`. Narrow with `--allow-mcp-tool NAME.TOOL`.
 
 `--permission-mode` defaults to `auto`. Choose `default`, `workspace` or operator-approved `bypass` only as directed. Check `effective_permission_mode`.
 
-Run `agp providers --check --json`. Use `--backend protocol` for reuse or `pty` to attach.
+`agp providers --check --json` shows backend options.
 
 1. **Check progress.** Use `agp overview --json` or MCP `overview`. Check attention first. Try `agp search "phrase" --json`. Verify provider, cwd and parent before reuse.
 2. **Dispatch once.** Use `agp send ID "follow-up" --json` or `agp new codex -p "task" --json`. Use `agy` for Antigravity or `echo` offline. See `--instructions`, `--effort high`, `--max-runtime 600` and `--max-children 0` for leaves. Limit tree usage with `--max-session-tokens` or Claude `--max-session-cost-usd`. Save **id and turn**.

@@ -69,6 +69,8 @@ def session_options(provider, backend):
                 "skills",
                 "skill_mode",
                 "mcp",
+                "allowed_mcp_tools",
+                "denied_mcp_tools",
                 "add_dirs",
                 "endpoint",
                 "base_url",

@@ -96,6 +96,29 @@ class NativeCase(unittest.TestCase):
 
 
 class NativeSessions(NativeCase):
+    def test_strict_adoption_and_tool_policy(self):
+        cli("mcp", "add", "db", "--", "server")
+        ref = f"claude:{CLAUDE}"
+        with self.assertRaisesRegex(PortError, "strict_mcp"):
+            Session.adopt(f"codex:{CODEX}", strict_mcp=True)
+        row = json.loads(
+            cli(
+                "adopt", ref, "--strict-mcp", "--mcp", "db", "--allow-mcp-tool", "db.read", "--json"
+            )
+        )
+        self.assertTrue(row["strict_mcp"])
+        self.assertEqual(row["allowed_mcp_tools"], ["db.read"])
+        self.assertEqual(Session.adopt(ref, strict_mcp=True).id, row["id"])
+        with self.assertRaisesRegex(PortError, "strict_mcp"):
+            self.client.adopt(ref, strict_mcp=False)
+        with self.assertRaisesRegex(PortError, "allowed_mcp_tools"):
+            invoke(
+                self.client,
+                "adopt",
+                {"session": ref, "mcp": ["db"], "allowed_mcp_tools": ["db.write"]},
+                native=True,
+            )
+
     def test_adopt_with_named_mcp_servers(self):
         cli("mcp", "add", "db", "--", "server")
         ref = f"claude:{CLAUDE}"

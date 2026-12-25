@@ -592,6 +592,68 @@ inside the parent. Standalone `agp mcp` still serves AGP tools over stdio.
 Its operator can call `list_mcp()` and pass `mcp` to `new` or, with
 `--native`, `adopt`. Only the operator CLI can edit the registry.
 
+#### Choose which servers and tools a worker can use
+
+Suppose a remote database server exposes `query`, `describe` and `execute`.
+Register it with access to the first two, preapprove only `query`, then
+give one worker access to `query` alone.
+
+```sh
+agp mcp add db --url https://db.example.org/mcp \
+  --header-env X-API-Key=DB_API_KEY --header-env X-Tenant=DB_TENANT \
+  --allow-tool query --allow-tool describe --approve-tool query
+agp new claude --strict-mcp --mcp db --allow-mcp-tool db.query -n analyst
+agp new codex --mcp db --deny-mcp-tool db.describe
+```
+
+`--strict-mcp` is **opt-in** on `new` and `adopt`. By default a provider can
+also load its own configured servers. On Claude Code, AGP passes
+[`--strict-mcp-config`](https://code.claude.com/docs/en/cli-reference)
+to skip user, project and plugin MCP configuration. AGP's own server stays
+available. Provider built-ins and managed policies still apply. Codex and
+Antigravity reject strict mode because AGP cannot guarantee exclusion of
+other servers. A strict parent requires strict children. For example, a
+strict Claude session cannot delegate to Codex. Check `session_options`
+in `agp providers --json` for each backend.
+
+| Scope | Options | Effect |
+| --- | --- | --- |
+| `agp mcp add` | `--header-env NAME=VAR` | Resolve an HTTP header from the daemon environment. Repeat for more headers. Use a variable name, never a secret value. |
+| `agp mcp add` | `--allow-tool NAME`, `--deny-tool NAME` | Limit the alias to listed tools, or block specific names across all assignments. |
+| `agp mcp add` | `--approve-tool NAME` | Request unattended calls to the specified tool. Other tools keep provider defaults. Use `--approve-tools` for all available tools. |
+| `agp new` or `agp adopt` | `--allow-mcp-tool SERVER.TOOL`, `--deny-mcp-tool SERVER.TOOL` | Narrow access on an assigned alias. Repeat for more tools. Other aliases are unchanged. |
+
+Use exact tool names. An allowlist excludes future tools until added. Access
+and approval are separate. A denied tool stays blocked even with blanket
+approval. Children that receive an alias inherit the parent's filters and
+can only narrow them. Python and MCP use `strict_mcp=True`,
+`allowed_mcp_tools=["db.query"]` and `denied_mcp_tools=["db.execute"]`.
+The equivalent registry entry in `config.toml` is
+
+```toml
+[mcp.db]
+url = "https://db.example.org/mcp"
+header_env = { X-API-Key = "DB_API_KEY", X-Tenant = "DB_TENANT" }
+allowed_tools = ["query", "describe"]
+approve_tools = ["query"]
+```
+
+Use `denied_tools = ["execute"]` for a denylist. A custom `Authorization`
+header supplies the full header value and conflicts with `bearer_token_env`.
+Register header references before starting the daemon or restart it after
+exporting new variables. AGP resolves values for the assigned worker only.
+
+On all three providers, AGP routes filtered aliases through a local process
+using the Python MCP SDK. It filters each `tools/list` page and checks every
+`tools/call` before forwarding it over stdio or Streamable HTTP. Codex waits
+for filtered servers to start. For filtered HTTP servers, configure credentials
+explicitly since the relay cannot use a provider's saved MCP login. Unfiltered
+aliases use provider-native connections.
+
+These controls apply to tools on the assigned alias. They leave prompts,
+resources, shell access and other connections to the same service unchanged.
+Use scoped credentials and separate accounts for untrusted workloads.
+
 ### API gateways and keys
 
 Apply a gateway to one managed Claude, Codex or Antigravity session.

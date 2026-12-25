@@ -106,6 +106,7 @@ ADAPTERS = {
         ("auth", "status", "--json"),
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_BASE_URL",
+        options=("strict_mcp",),
     ),
     "agy": Antigravity(
         "agy",

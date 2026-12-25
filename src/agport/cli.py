@@ -221,6 +221,26 @@ def parser():
             help="assign a registered MCP server (repeatable, see agp mcp ls)",
         )
         p.add_argument(
+            "--strict-mcp",
+            action="store_true",
+            default=None,
+            help="ignore ambient MCP configurations (Claude only)",
+        )
+        p.add_argument(
+            "--allow-mcp-tool",
+            dest="allowed_mcp_tools",
+            action="append",
+            metavar="SERVER.TOOL",
+            help="limit a named MCP server to these tools (repeatable)",
+        )
+        p.add_argument(
+            "--deny-mcp-tool",
+            dest="denied_mcp_tools",
+            action="append",
+            metavar="SERVER.TOOL",
+            help="block a named MCP tool (repeatable)",
+        )
+        p.add_argument(
             "--skill",
             dest="skills",
             action="append",
@@ -280,13 +300,41 @@ def parser():
     add.add_argument("--url", help="Streamable HTTP MCP endpoint")
     add.add_argument("--bearer-token-env", metavar="VAR", help="daemon variable with HTTP token")
     add.add_argument(
+        "--header-env",
+        action="append",
+        default=[],
+        metavar="HEADER=VAR",
+        help="set an HTTP header from a daemon variable (repeatable)",
+    )
+    add.add_argument(
+        "--allow-tool",
+        action="append",
+        dest="allowed_tools",
+        metavar="NAME",
+        help="expose only these tool names (repeatable)",
+    )
+    add.add_argument(
+        "--deny-tool",
+        action="append",
+        dest="denied_tools",
+        metavar="NAME",
+        help="hide and block this tool (repeatable)",
+    )
+    add.add_argument(
         "--env",
         action="append",
         default=[],
         metavar="KEY[=SOURCE_VAR]",
         help="forward a daemon variable to the stdio server (repeatable)",
     )
-    add.add_argument(
+    approval = add.add_mutually_exclusive_group()
+    approval.add_argument(
+        "--approve-tool",
+        action="append",
+        metavar="NAME",
+        help="approve unattended calls to one tool (repeatable)",
+    )
+    approval.add_argument(
         "--approve-tools",
         action="store_true",
         help="allow unattended calls to all tools on this trusted server",
@@ -507,13 +555,26 @@ def manage_mcp(a):
         if not rows:
             return print("No registered MCP servers. See agp mcp add --help")
         for row in rows:
-            approval = "approved" if row["approve_tools"] else "provider default"
-            print(f"{row['name']:24} {row['transport']:8} {approval}")
+            approved = row["approve_tools"]
+            status = ["approved" if approved else "provider default"]
+            if isinstance(approved, list):
+                status = ["approved=" + ",".join(approved)]
+            for key in ("allowed_tools", "denied_tools"):
+                if key in row:
+                    status.append(key + "=" + ",".join(row[key]))
+            print(f"{row['name']:24} {row['transport']:8} {' '.join(status)}")
         return
     spec = None
     if a.action == "add":
         spec = mcp_registry.definition(
-            a.executable, a.url, a.env, a.bearer_token_env, a.approve_tools
+            a.executable,
+            a.url,
+            a.env,
+            a.bearer_token_env,
+            a.approve_tool or a.approve_tools,
+            header_env=a.header_env,
+            allowed_tools=a.allowed_tools,
+            denied_tools=a.denied_tools,
         )
     row = mcp_registry.edit(a.name, spec)
     verb = "Registered" if spec else "Removed"
@@ -591,6 +652,9 @@ def execute(a):
             skills=a.skills,
             skill_mode=a.skill_mode,
             mcp=a.mcp,
+            strict_mcp=a.strict_mcp,
+            allowed_mcp_tools=a.allowed_mcp_tools,
+            denied_mcp_tools=a.denied_mcp_tools,
         )
         return output(row if a.json else row["id"], a.json)
     if op == "ls":
@@ -626,6 +690,9 @@ def execute(a):
                     skills=a.skills,
                     skill_mode=a.skill_mode,
                     mcp=a.mcp,
+                    strict_mcp=a.strict_mcp,
+                    allowed_mcp_tools=a.allowed_mcp_tools,
+                    denied_mcp_tools=a.denied_mcp_tools,
                     output_schema=read_schema(a.output_schema)
                     if a.output_schema is not None
                     else None,
