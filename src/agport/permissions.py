@@ -74,7 +74,7 @@ def check_bypass(options):
         options.get("permission_mode") == "bypass"
         or options.get("tool_permission") == "always-proceed"
     ) and os.getenv("AGP_ALLOW_BYPASS") != "1":
-        raise PortError("Bypass requires AGP_ALLOW_BYPASS=1 at daemon startup")
+        raise PortError("Bypass requires AGP_ALLOW_BYPASS=1 at daemon startup or before agp run")
 
 
 def report(mode, reason=None, *, requested="auto"):

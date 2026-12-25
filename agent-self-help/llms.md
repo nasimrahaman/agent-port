@@ -9,6 +9,7 @@ The [README](../README.md) has user-facing examples.
 | Task | Read | First code stop |
 | --- | --- | --- |
 | Check whether a provider supports a feature | [Feature matrix](feature_matrix.md) | [`common.capabilities`](../src/agport/common.py) |
+| Embed a one-turn worker or diagnose a foreground stream | [Foreground execution](architecture.md#foreground-execution) | [`foreground.arun`](../src/agport/foreground.py), [`test_foreground.py`](../tests/test_foreground.py) |
 | Trace a request, diagnose the daemon or understand upgrades | [Architecture](architecture.md) | [`Port.dispatch`](../src/agport/daemon.py) |
 | Debug a remote command, SSH error or remote path | [SSH requests](architecture.md#ssh-requests) | [`ssh.py`](../src/agport/ssh.py), [`test_ssh.py`](../tests/test_ssh.py) |
 | Change creation, [child inheritance](managed_sessions.md#what-a-child-inherits), steering, waiting or cancellation | [Managed sessions](managed_sessions.md) | [`Port.send`](../src/agport/daemon.py), [`Store`](../src/agport/store.py) |

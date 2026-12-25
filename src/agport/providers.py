@@ -29,7 +29,7 @@ class Launch:
     workspace: tempfile.TemporaryDirectory | None = None
     codex_server: list[str] | None = None
     servers: dict = field(default_factory=dict)
-    approved: list[str] = field(default_factory=lambda: ["agp"])
+    approved: list[str] = field(default_factory=list)
     approved_tools: dict[str, list[str]] = field(default_factory=dict)
     denied_tools: dict[str, list[str]] = field(default_factory=dict)
 
@@ -75,13 +75,9 @@ def configure_mcp(provider, spec, definitions):
         spec.servers[name] = server
 
 
-def launch(session, *, schema_path=None, endpoint=None, prompt=None):
-    permissions.check_bypass(session)
-    sid = session["id"]
-    backend = select_backend(session["provider"], session.get("backend"))
-    endpoint = endpoint or Endpoints().for_session(session)
-    endpoint.require_key()
-    env = dict(endpoint.env, AGP_HOME=str(home()), AGP_PARENT=sid)
+def agp_tools(session):
+    if session.get("no_agp_tools"):
+        return None, ""
     args = ["-m", "agport.mcp", "--home", str(home())]
     if session_skills.native(session):
         args.extend(("--skill-mode", "native"))
@@ -89,7 +85,7 @@ def launch(session, *, schema_path=None, endpoint=None, prompt=None):
         args.extend(("--skill", skill["name"]))
     for name in session.get("mcp", []):
         args.extend(("--mcp", name))
-    server = {"command": sys.executable, "args": [*args, "--parent", sid]}
+    server = {"command": sys.executable, "args": [*args, "--parent", session["id"]]}
     if session.get("max_children") == 0:
         hint = "AGP delegation is disabled for this session."
     else:
@@ -97,12 +93,27 @@ def launch(session, *, schema_path=None, endpoint=None, prompt=None):
             "You can delegate to child sessions with the agp MCP tools. "
             "Wait for their results and check their work. Only delegate when useful."
         )
+    return server, hint
+
+
+def launch(session, *, schema_path=None, endpoint=None, prompt=None):
+    permissions.check_bypass(session)
+    sid = session.get("id")
+    backend = select_backend(session["provider"], session.get("backend"))
+    endpoint = endpoint or Endpoints().for_session(session)
+    endpoint.require_key()
+    env = endpoint.env.copy()
+    if sid:
+        env.update(AGP_HOME=str(home()), AGP_PARENT=sid)
+    server, hint = agp_tools(session)
     effort = session.get("turn_effort", session.get("effort"))
     directories = session.get("add_dirs", [])
     for folder in directories:
         if not Path(folder).is_dir() or str(Path(folder).resolve()) != folder:
             raise PortError(f"Extra directory changed or unavailable: {folder}")
     spec = Launch(endpoint.args.copy(), session["cwd"], env)
+    if server:
+        spec.approved.append("agp")
     adapter = ADAPTERS[session["provider"]]
     try:
         configure_mcp(session["provider"], spec, endpoint.mcp_servers)
@@ -136,27 +147,34 @@ def claude_command(session, spec, server, hint, effort):
         argv.extend(["--input-format", "stream-json", "--replay-user-messages"])
     if backend != "pty":
         argv.extend(["--verbose", "--output-format", "stream-json"])
-    config = {"mcpServers": {"agp": server, **spec.servers}}
+    config = {"mcpServers": {"agp": server, **spec.servers} if server else spec.servers}
     if not spec.workspace and (session_skills.native(session) or spec.servers):
-        spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="claude-")
+        spec.workspace = tempfile.TemporaryDirectory(
+            dir=home() if session.get("id") else None, prefix="claude-"
+        )
     if spec.servers:
         path = Path(spec.workspace.name) / "mcp.json"
         write_config(path, config)
-    argv.extend(
-        [
-            "--mcp-config",
-            str(path) if spec.servers else json.dumps(config),
-            "--append-system-prompt",
-            hint + ("\n\n" + instructions if instructions else ""),
-            "--allowedTools",
-            *(f"mcp__{name}__*" for name in spec.approved),
-            *(
-                f"mcp__{name}__{tool}"
-                for name, tools in spec.approved_tools.items()
-                for tool in tools
-            ),
-        ]
+    if config["mcpServers"]:
+        argv.extend(["--mcp-config", str(path) if spec.servers else json.dumps(config)])
+    if hint or instructions:
+        argv.extend(["--append-system-prompt", "\n\n".join(filter(None, (hint, instructions)))])
+    # --allowedTools approves requests. Only --tools limits the built-in catalog.
+    approved = [f"mcp__{name}__*" for name in spec.approved]
+    approved.extend(
+        f"mcp__{name}__{tool}" for name, tools in spec.approved_tools.items() for tool in tools
     )
+    if "allowed_tools" in session:
+        argv.extend(["--tools", ",".join(session["allowed_tools"])])
+        approved.extend(session["allowed_tools"])
+    if approved:
+        argv.extend(["--allowedTools", *approved])
+    if denied := session.get("disallowed_tools"):
+        argv.extend(["--disallowedTools", *denied])
+    if session.get("continue_session"):
+        argv.append("--continue")
+    if session.get("ephemeral"):
+        argv.append("--no-session-persistence")
     if session["native_id"]:
         argv.extend(["--resume", session["native_id"]])
     if session["model"]:
@@ -191,7 +209,8 @@ def codex_command(session, spec, server, effort, schema_path):
     ):
         spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
     overrides = []
-    for name, entry in {"agp": server, **spec.servers}.items():
+    servers = {"agp": server, **spec.servers} if server else spec.servers
+    for name, entry in servers.items():
         if "headers" in entry:
             # Codex can persist inherited environment variables in shell snapshots.
             path = Path(spec.workspace.name) / f"{name}.json"
@@ -265,6 +284,8 @@ def codex_command(session, spec, server, effort, schema_path):
             argv.append("--approve-for-me")
         for directory in directories:
             argv.extend(["--add-dir", directory])
+    if session.get("ephemeral"):
+        argv.append("--ephemeral")
     if session["model"]:
         argv.extend(["--model", session["model"]])
     if schema_path:
@@ -609,6 +630,8 @@ class Codex:
             params["threadId"] = session["native_id"]
             reply = await self.request("thread/resume", params)
         else:
+            if session.get("ephemeral"):
+                params["ephemeral"] = True
             reply = await self.request("thread/start", params)
         thread = reply["thread"]["id"]
         self.emit("native", thread)
@@ -908,7 +931,9 @@ class Worker:
             ):
                 session = await asyncio.wait_for(codex_cli_settings(session, self.endpoint), 15)
             if schema := session.get("output_schema"):
-                self.schema_dir = tempfile.TemporaryDirectory(dir=home(), prefix="schema-")
+                self.schema_dir = tempfile.TemporaryDirectory(
+                    dir=home() if session.get("id") else None, prefix="schema-"
+                )
                 schema_path = Path(self.schema_dir.name) / "schema.json"
                 schema_path.write_text(json.dumps(schema), encoding="utf-8")
         kwargs = {"schema_path": schema_path, "endpoint": self.endpoint, "prompt": prompt}

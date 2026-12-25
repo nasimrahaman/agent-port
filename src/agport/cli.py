@@ -30,6 +30,74 @@ def connection_options():
     return options
 
 
+def launch_arguments(p):
+    p.add_argument("provider", choices=PROVIDERS)
+    p.add_argument("-C", "--cwd")
+    p.add_argument("-m", "--model")
+    p.add_argument(
+        "--endpoint", metavar="NAME", help="named provider profile in AGP_HOME/config.toml"
+    )
+    p.add_argument(
+        "--base-url", metavar="URL", help="API base URL, requires an explicit key reference"
+    )
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--api-key-env", metavar="VAR", help="environment variable holding the key")
+    source.add_argument("--api-key-file", metavar="PATH", help="private file containing the key")
+    p.add_argument("--effort", help="default reasoning effort, subject to model support")
+    p.add_argument(
+        "--sandbox", action="store_true", default=None, help="enable agy terminal sandbox"
+    )
+    tools = p.add_mutually_exclusive_group()
+    tools.add_argument(
+        "--allow-tool",
+        dest="allowed_tools",
+        action="append",
+        help="Claude built-in to enable and approve, or agy allow rule (repeatable)",
+    )
+    tools.add_argument(
+        "--tools",
+        metavar="NAMES",
+        help="Claude comma-separated built-ins to enable and approve, empty for none",
+    )
+    p.add_argument(
+        "--deny-tool",
+        dest="disallowed_tools",
+        action="append",
+        help="Claude built-in to disable or agy deny rule (repeatable)",
+    )
+    p.add_argument("--tool-permission", help="agy toolPermission preset")
+    p.add_argument("--mcp-config", metavar="FILE", help="private agy MCP configuration file")
+    p.add_argument("--instructions", help="persistent instructions to append for this session")
+    p.add_argument("--output-schema", metavar="FILE", help="JSON Schema file for every answer")
+    p.add_argument(
+        "--max-runtime",
+        type=float,
+        metavar="SECONDS",
+        help="interrupt each turn after this many seconds",
+    )
+    p.add_argument(
+        "--max-tokens",
+        type=int,
+        help="token limit per turn (some backends report only at completion)",
+    )
+    p.add_argument(
+        "--max-cost-usd", "--max-budget-usd", type=float, help="Claude USD limit per turn"
+    )
+    p.add_argument(
+        "--add-dir",
+        dest="add_dirs",
+        metavar="DIR",
+        action="append",
+        help="grant an extra workspace directory (repeatable)",
+    )
+    p.add_argument(
+        "--no-agp-tools",
+        action="store_true",
+        default=None,
+        help="omit AGP MCP and delegation instructions (always on for run)",
+    )
+
+
 def parser():
     top = argparse.ArgumentParser(
         prog="agp",
@@ -65,55 +133,53 @@ def parser():
         help="check CLI versions and login or default API key presence without sending prompts",
     )
     new = command("new", "create a session and optionally start a turn")
-    new.add_argument("provider", choices=PROVIDERS)
+    run = sub.add_parser("run", help="run one foreground turn without a daemon or AGP journal")
+    for p in (new, run):
+        launch_arguments(p)
+    run.add_argument("-p", "--prompt", required=True, help="prompt, or - for stdin")
+    previous = run.add_mutually_exclusive_group()
+    previous.add_argument(
+        "--resume", metavar="NATIVE_ID", help="resume a saved native conversation"
+    )
+    previous.add_argument(
+        "--continue",
+        dest="continue_session",
+        action="store_true",
+        help="continue latest conversation (Claude, agy)",
+    )
+    run.add_argument(
+        "--no-session-persistence",
+        "--ephemeral",
+        dest="persist_session",
+        action="store_false",
+        help="disable native history for this invocation (Claude exec or new Codex thread)",
+    )
+    run.add_argument(
+        "--pass-env",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="also export a different provider's API key by variable name",
+    )
+    run.add_argument(
+        "--secret-env",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="redact this variable's value in output (repeatable)",
+    )
+    output_mode = run.add_mutually_exclusive_group()
+    output_mode.add_argument("--json", action="store_true", help="print the final result object")
+    output_mode.add_argument(
+        "--stream-json", action="store_true", help="emit live JSON lines ending with one result"
+    )
     new.add_argument("-n", "--name")
-    new.add_argument("-C", "--cwd")
-    new.add_argument("-m", "--model")
-    new.add_argument(
-        "--endpoint", metavar="NAME", help="named provider profile in AGP_HOME/config.toml"
-    )
-    new.add_argument(
-        "--base-url", metavar="URL", help="API base URL, requires an explicit key reference"
-    )
-    source = new.add_mutually_exclusive_group()
-    source.add_argument(
-        "--api-key-env", metavar="VAR", help="daemon environment variable holding the key"
-    )
-    source.add_argument("--api-key-file", metavar="PATH", help="private file containing the key")
     new.add_argument(
         "--allow-endpoint",
         dest="allow_endpoints",
         action="append",
         metavar="[PROVIDER:]NAME",
         help="grant children a named profile (repeatable)",
-    )
-    new.add_argument("--effort", help="default reasoning effort, subject to model support")
-    new.add_argument(
-        "--sandbox", action="store_true", default=None, help="enable agy terminal sandbox"
-    )
-    new.add_argument(
-        "--allow-tool", dest="allowed_tools", action="append", help="agy permission allow rule"
-    )
-    new.add_argument(
-        "--deny-tool", dest="disallowed_tools", action="append", help="agy permission deny rule"
-    )
-    new.add_argument("--tool-permission", help="agy toolPermission preset")
-    new.add_argument("--mcp-config", metavar="FILE", help="private agy MCP configuration file")
-    new.add_argument("--instructions", help="persistent instructions to append for this session")
-    new.add_argument("--output-schema", metavar="FILE", help="JSON Schema file for every answer")
-    new.add_argument(
-        "--max-runtime",
-        type=float,
-        metavar="SECONDS",
-        help="interrupt each turn after this many seconds",
-    )
-    new.add_argument(
-        "--max-tokens",
-        type=int,
-        help="token limit per turn (some backends report only at completion)",
-    )
-    new.add_argument(
-        "--max-cost-usd", "--max-budget-usd", type=float, help="Claude USD limit per turn"
     )
     new.add_argument(
         "--max-session-tokens", type=int, help="total token limit shared with descendants"
@@ -126,13 +192,6 @@ def parser():
     )
     new.add_argument(
         "--max-children", type=int, help="cap open direct AGP children (0 disables delegation)"
-    )
-    new.add_argument(
-        "--add-dir",
-        dest="add_dirs",
-        metavar="DIR",
-        action="append",
-        help="grant an extra workspace directory (repeatable)",
     )
     new.add_argument("--worktree", action="store_true", help="create a Git worktree from HEAD")
     new.add_argument("-p", "--prompt", help="initial prompt, or - for stdin")
@@ -225,11 +284,15 @@ def parser():
     inspect.add_argument("--after", type=int, help="cursor from a previous page")
     adopt = command("adopt", "manage a released native session using its existing context", True)
     adopt.add_argument("-n", "--name")
-    for p in (new, adopt):
-        p.add_argument("--backend", choices=BACKENDS, help="execution mode for this session")
+    for p in (new, adopt, run):
+        p.add_argument(
+            "--backend",
+            choices=("exec", "protocol") if p is run else BACKENDS,
+            help="execution mode for this session",
+        )
         p.add_argument(
             "--permission-mode",
-            help="auto (automatic review, used when omitted), default (provider settings), workspace or bypass (daemon opt-in). agy also supports accept-edits and plan",
+            help="auto (automatic review, used when omitted), default (provider settings), workspace or bypass (AGP_ALLOW_BYPASS=1). agy also supports accept-edits and plan",
         )
         p.add_argument(
             "--mcp",
@@ -598,8 +661,102 @@ def manage_mcp(a):
     return output(row if a.json else f"{verb} MCP server {a.name}", a.json)
 
 
+def launch_options(a):
+    if a.tools is not None:
+        if a.provider != "claude":
+            raise PortError("--tools is a Claude built-in allowlist")
+        a.allowed_tools = a.tools.split(",") if a.tools else []
+    return {
+        "cwd": a.cwd,
+        "model": a.model,
+        "effort": a.effort,
+        "instructions": a.instructions,
+        "skills": a.skills,
+        "skill_mode": a.skill_mode,
+        "mcp": a.mcp,
+        "strict_mcp": a.strict_mcp,
+        "allowed_mcp_tools": a.allowed_mcp_tools,
+        "denied_mcp_tools": a.denied_mcp_tools,
+        "output_schema": read_schema(a.output_schema) if a.output_schema is not None else None,
+        "max_runtime": a.max_runtime,
+        "max_tokens": a.max_tokens,
+        "max_cost_usd": a.max_cost_usd,
+        "add_dirs": a.add_dirs,
+        "endpoint": a.endpoint,
+        "base_url": a.base_url,
+        "api_key_env": a.api_key_env,
+        "api_key_file": a.api_key_file,
+        "permission_mode": a.permission_mode,
+        "sandbox": a.sandbox,
+        "allowed_tools": a.allowed_tools,
+        "disallowed_tools": a.disallowed_tools,
+        "tool_permission": a.tool_permission,
+        "mcp_config": a.mcp_config,
+        "no_agp_tools": a.no_agp_tools,
+    }
+
+
+def foreground(a):
+    import asyncio
+    import signal
+
+    from .foreground import RunStream, arun, foreground_loop
+
+    interrupted = None
+
+    def emit(event):
+        if interrupted and event["type"] == "result":
+            event["exit_code"] = 128 + interrupted
+        if a.stream_json or (a.json and event["type"] == "result"):
+            print(json.dumps(event, ensure_ascii=False, allow_nan=False), flush=True)
+        elif not a.json and event["type"] == "result":
+            if event["is_error"]:
+                print(f"agp: {event['error']}", file=sys.stderr)
+            else:
+                print(event["result"])
+
+    async def invoke():
+        loop = asyncio.get_running_loop()
+        task = asyncio.current_task()
+
+        def stop(sig):
+            nonlocal interrupted
+            if interrupted is None:
+                interrupted = sig
+                task.cancel()
+
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            loop.add_signal_handler(sig, stop, sig)
+        try:
+            result = await arun(
+                a.provider,
+                prompt,
+                backend=a.backend,
+                resume=a.resume,
+                continue_session=a.continue_session,
+                persist_session=a.persist_session,
+                pass_env=a.pass_env,
+                secret_env=a.secret_env,
+                on_event=emit,
+                **options,
+            )
+            return result["exit_code"]
+        except asyncio.CancelledError:
+            return 128 + (interrupted or signal.SIGINT)
+
+    try:
+        options = launch_options(a)
+        prompt = sys.stdin.read() if a.prompt == "-" else a.prompt
+    except (OSError, ValueError, PortError) as exc:
+        RunStream(a.provider, emit).result("failed", 1, str(exc))
+        return 1
+    return asyncio.run(foreground_loop(invoke()))
+
+
 def execute(a):
     op = a.command
+    if op == "run":
+        return foreground(a)
     if op == "skill":
         return skill_results(manage(a.action, a.provider), a.json)
     if op == "prime":
@@ -700,37 +857,11 @@ def execute(a):
                 row = client.create(
                     a.provider,
                     name=a.name,
-                    cwd=a.cwd,
-                    model=a.model,
-                    effort=a.effort,
-                    instructions=a.instructions,
-                    skills=a.skills,
-                    skill_mode=a.skill_mode,
-                    mcp=a.mcp,
-                    strict_mcp=a.strict_mcp,
-                    allowed_mcp_tools=a.allowed_mcp_tools,
-                    denied_mcp_tools=a.denied_mcp_tools,
-                    output_schema=read_schema(a.output_schema)
-                    if a.output_schema is not None
-                    else None,
-                    max_runtime=a.max_runtime,
-                    max_tokens=a.max_tokens,
-                    max_cost_usd=a.max_cost_usd,
                     max_session_tokens=a.max_session_tokens,
                     max_session_cost_usd=a.max_session_cost_usd,
                     max_children=a.max_children,
-                    add_dirs=a.add_dirs,
-                    endpoint=a.endpoint,
-                    base_url=a.base_url,
-                    api_key_env=a.api_key_env,
-                    api_key_file=a.api_key_file,
                     allow_endpoints=a.allow_endpoints,
-                    permission_mode=a.permission_mode,
-                    sandbox=a.sandbox,
-                    allowed_tools=a.allowed_tools,
-                    disallowed_tools=a.disallowed_tools,
-                    tool_permission=a.tool_permission,
-                    mcp_config=a.mcp_config,
+                    **launch_options(a),
                     prompt=prompt,
                     worktree=a.worktree,
                     backend=a.backend,

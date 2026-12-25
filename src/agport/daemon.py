@@ -41,7 +41,7 @@ from .common import (
 from .config import host
 from .control import control
 from .endpoints import Endpoints
-from .options import check_effort, validate_answer, validate_options
+from .options import check_effort, check_model, check_prompt, validate_answer, validate_options
 from .overview import overview, report
 from .readiness import check_providers
 from .search import search
@@ -79,27 +79,6 @@ async def diff(cwd, env):
     patch = await git(cwd, "diff", "--no-ext-diff", "--no-textconv", "HEAD", env=env)
     data = status + patch
     return data[:250000] + ("\n[truncated]" if len(data) > 250000 else "")
-
-
-def check_prompt(prompt, backend=None, provider=None):
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 250000:
-        raise PortError("Expected a nonempty prompt of at most 250000 characters")
-    if (
-        provider == "agy"
-        and backend == "exec"
-        and ("\0" in prompt or len(prompt.encode()) >= 131072)
-    ):
-        raise PortError(
-            "agy exec prompts must be smaller than 128 KiB and contain no NUL. Use protocol for larger prompts."
-        )
-    if backend == "pty":
-        if any((ord(c) < 32 and c not in "\t\n\r") or c == "\x7f" for c in prompt):
-            raise PortError("PTY prompts cannot contain terminal control characters")
-        # A cold start uses a positional argument, subject to the OS argument limit.
-        if len(prompt.encode()) >= 131072:
-            raise PortError(
-                "PTY prompts must be smaller than 128 KiB. Use protocol for larger prompts."
-            )
 
 
 def descendants(rows, root):
@@ -506,10 +485,7 @@ class Port:
         options=None,
     ):
         backend = select_backend(provider, backend)
-        if model is not None and (
-            not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][\w.:/-]{0,127}", model)
-        ):
-            raise PortError("Invalid model")
+        check_model(model)
         if prompt is not None:
             check_prompt(prompt, backend, provider)
         parent = self.ancestor(scope)

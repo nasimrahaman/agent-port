@@ -86,6 +86,8 @@ def command(session, spec, server, hint, effort, prompt):
             if not prompt:
                 raise PortError("agy exec requires a prompt")
             argv.extend(["-p", prompt])
+    if session.get("continue_session"):
+        argv.append("--continue")
     for flag, value in (
         ("--conversation", session["native_id"]),
         ("--model", session["model"]),
@@ -126,19 +128,29 @@ def command(session, spec, server, hint, effort, prompt):
     # In 1.6 --settings rejects mcpServers. An extra workspace loads the
     # documented .agents files without touching the user's repo or home.
     extra = servers(session.get("mcp_config"), session.get("mcp", ()))
+    configured = {**extra, **spec.servers}
+    if server:
+        configured["agp"] = server
+    instructions = "\n\n".join(filter(None, (hint, session.get("instructions"))))
+    if not (
+        configured or instructions or session_skills.native(session) or session["backend"] == "pty"
+    ):
+        return argv
     if not spec.workspace:
-        spec.workspace = tempfile.TemporaryDirectory(dir=home(), prefix="agy-")
+        spec.workspace = tempfile.TemporaryDirectory(
+            dir=home() if session.get("id") else None, prefix="agy-"
+        )
     config = Path(spec.workspace.name) / ".agents"
     (config / "rules").mkdir(parents=True)
     if session_skills.native(session):
         session_skills.stage(session["skills"], config / "skills")
-    write_config(
-        config / "mcp_config.json", {"mcpServers": {**extra, **spec.servers, "agp": server}}
-    )
-    (config / "rules" / "agent-port.md").write_text(
-        "---\ntrigger: always_on\n---\n" + hint + "\n\n" + session.get("instructions", ""),
-        encoding="utf-8",
-    )
+    if configured:
+        write_config(config / "mcp_config.json", {"mcpServers": configured})
+    if instructions:
+        (config / "rules" / "agent-port.md").write_text(
+            "---\ntrigger: always_on\n---\n" + instructions,
+            encoding="utf-8",
+        )
     argv.extend(["--add-dir", spec.workspace.name])
     return argv
 
