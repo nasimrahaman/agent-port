@@ -1,0 +1,48 @@
+# Architecture and request flow
+
+[Guide index](llms.md) · [Managed sessions](managed_sessions.md) · [Development](development.md)
+
+AGP runs one Python daemon per private `AGP_HOME`. Clients submit local requests, an asyncio loop owns the session registry and SQLite writer, and external coding CLIs do the model work. Start here to trace a missing reply.
+
+## Trace one request
+
+```text
+cli.execute / Python Session / mcp.invoke
+    → Client.call → upgrade.request → transport.exchange
+    → requests FIFO → Port.handle → Port.dispatch
+        ├─ send → Port.send → Store.start → schedule Port.drive → acknowledge
+        │                                    ↓
+        │                    Worker.run → provider CLI → TurnJournal → Store
+        └─ wait / events → Port.poll → read Store → return result or page
+
+Port.handle → result file + done FIFO → transport.exchange → caller
+```
+
+1. [`cli.py`](../src/agport/cli.py) parses inputs and decides how to present the reply. [`client.py`](../src/agport/client.py) resolves caller-relative paths, selects operations and attaches `scope`. [`mcp.py`](../src/agport/mcp.py) builds a caller-specific schema and invokes the client. A few commands such as `prime` and registry edits run entirely in the caller.
+2. [`upgrade.py`](../src/agport/upgrade.py) serializes submission and negotiates daemon versions. [`transport.py`](../src/agport/transport.py) uses a private `rpc-<ticket>` directory containing `in` and `out` JSON payloads and a completion FIFO named `done`. Only a short ticket enters the shared `requests` FIFO. Preserve atomic writes and release the submission lock before waiting on a reply.
+3. [`daemon.py`](../src/agport/daemon.py) holds a process lock for one port. `transport.listen` schedules `Port.handle` per valid ticket. `Port.dispatch` routes by `op`, checks scope and returns data or a `PortError`. `Port.handle` serializes the result or error and tolerates a caller disappearing.
+4. `Port.send` records the start and schedules `drive`. Its caller receives the session record before the provider outcome. A detached client leaves the task running. A separate `wait` reads the pinned turn. `events` pages by journal sequence. Both can long-poll through `Port.poll` and wake via `Port.notify`.
+5. The client owns the temporary directory and removes it after the exchange. If a reply is lost after submission, inspect session state before dispatching more work. Repeating a mutating operation can duplicate a prompt or create a second session.
+
+## Which state lives where?
+
+| Owner | State | Implication |
+| --- | --- | --- |
+| [`common.ensure_home`](../src/agport/common.py) | `AGP_HOME`, default `~/.agent-port`, private directory owned by the account | Use an isolated home for experiments. RPC data and the journal can contain sensitive text. |
+| [`Store`](../src/agport/store.py) | `port.db` with sessions, settings, turns, events and per-turn charges | Use [read-only SQLite](storage.md) to investigate a live daemon. Constructing another `Store` runs migrations and restart recovery. |
+| `Port` | Tasks, steering channels, workers, meters, locks and pending notifications | Observe `status.running` and `status.processes` separately. An idle process can still be resident. |
+| Provider CLI | Authentication, transcript and native conversation ID | Resume needs the provider's own saved state as well as AGP's journal. |
+| [`Endpoints`](../src/agport/endpoints.py) | Private `config.toml`, endpoint and MCP references | File definitions reload between turns. New environment exports require a new daemon process. |
+
+`AGP_PARENT` identifies a scoped caller. The daemon checks visibility independently of which CLI flags or MCP tools are shown. Scoped callers can operate on descendants and submit their own progress report. Operator-only operations include native control, interactive terminal access and daemon retirement. Processes running as the same OS user share trust. See [MCP and skills](mcp_and_skills.md).
+
+## Startup and upgrades
+
+- `transport.start` launches the current interpreter's `-m agport.daemon` with the port directory as working directory and appends stdout and stderr to `daemon.log`. The winning process takes `lock`. A stale FIFO is recreated by the listener.
+- `upgrade.request` lets an autostarting, unscoped client negotiate. A newer client can retire an idle older daemon. `Port.dispatch("retire")` checks the PID, versions, active tasks, registry work, cancellations and posts together. A watcher can retry when a busy daemon becomes idle. The legacy path fences the old FIFO before asking an older daemon to stop.
+- `agp status` is passive. `agp start` negotiates startup. `agp stop` explicitly stops the daemon and interrupts active work. A same-version editable install can leave an older in-memory daemon serving a newer checkout.
+- [`common.py`](../src/agport/common.py) bounds JSON frames at 16 MiB and long polls at 15 seconds. The transport's reply timeout is separate. A client-side wait deadline leaves the turn running.
+
+## Where to test
+
+[`test_upgrade.py`](../tests/test_upgrade.py) covers version order, legacy handoff, concurrent startup, pending upgrades and scoped clients. [`test_port.py`](../tests/test_port.py) covers large requests, concurrent senders and restart recovery. Use the [isolated development loop](development.md) to reproduce an RPC issue without changing a user's running port.

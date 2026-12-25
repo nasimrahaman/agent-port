@@ -1480,6 +1480,10 @@ turns become interrupted.
 
 ## Development
 
+The [maintenance index](agent-self-help/llms.md) maps common changes to
+source files and tests. Start with the [feature matrix](agent-self-help/feature_matrix.md)
+to compare provider and backend behavior.
+
 From a source checkout, install in editable mode and run the offline suite.
 
 ```sh
