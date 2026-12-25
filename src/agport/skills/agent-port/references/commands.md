@@ -1,6 +1,6 @@
 # Command reference
 
-Use the CLI from a trusted project, the injected MCP tools inside a managed agent, or Python for scripted supervision. With the CLI, put flags after the subcommand. Use `agp COMMAND --help` for full syntax.
+Use the CLI from a trusted project, the injected MCP tools inside a managed agent, or Python for scripted supervision. Put command-specific flags after the subcommand. Use `agp COMMAND --help` for full syntax.
 
 ## User-level skill setup
 
@@ -18,6 +18,12 @@ agp send "$id" 'revision' --wait --timeout 15
 agp wait "$id" --turn 1 --json
 agp close "$id"
 ```
+
+## Remote operators
+
+Use `agp -H HOST overview --json` or `Client(remote="HOST")` from an operator shell. Put `-H HOST` before every remote command. Use the same SSH alias or `user@host` for the session's lifetime. Remote paths, provider logins, configuration and the daemon belong to that account. Python requires a compatible `agp` on the remote non-interactive PATH. Children created with `Session.spawn` stay remote. A scoped local agent cannot transfer its `AGP_PARENT` to a different port.
+
+Use `agp -H HOST new codex -C /srv/project -p - --json` for a prompt on stdin. Save the host, session ID and turn together. If the connection drops, inspect `agp -H HOST logs ID --json` before repeating a command. Exit 255 usually means an SSH error. Check stderr even with `--json`.
 
 ## Managed operations
 

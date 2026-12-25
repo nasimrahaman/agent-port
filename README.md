@@ -6,6 +6,7 @@ the answer from a different process. Agents can do the same for their own childr
 `agp` is a local Python daemon with a CLI, a Python client, a stdio MCP server,
 and a read-only dashboard. It runs Claude Code, Codex and Antigravity (`agy`)
 through their native interfaces. The standard installation includes `websockets` for live Codex control.
+Use [SSH](#run-agp-over-ssh) to supervise a port on another machine.
 
 ## Try it in a minute
 
@@ -89,6 +90,56 @@ A session has a stable ID, an optional name, a workspace, and numbered turns.
 `new` and `send` normally return the ID immediately. The next send resumes
 the provider conversation. Only one turn can run per session. Different
 sessions run concurrently.
+
+## Run AGP over SSH
+
+Put `-H HOST` before the command to run the remote account's `agp`. Use an
+SSH alias, hostname, IP address or `user@host`. For example, if you normally
+connect with `ssh hetzner`, try this from your laptop.
+
+```sh
+ssh -o BatchMode=yes hetzner 'agp --version'
+agp -H hetzner overview --json
+id=$(agp -H hetzner new echo -p 'first turn')
+agp -H hetzner wait "$id" --turn 1
+printf '%s\n' 'a second turn' | agp -H hetzner send "$id" - --wait
+agp -H hetzner close "$id"
+```
+
+`--host` and `--remote` are aliases for `-H`. The system SSH client uses
+your SSH config, keys, agent and host verification. `BatchMode=yes` disables
+interactive authentication prompts. Verify the host and arrange key access
+before unattended use. Install `agp` on the remote non-interactive shell's
+`PATH`. The remote CLI starts its usual daemon as needed. AGP opens no
+additional listening port for SSH.
+
+Use the remote account's project paths, provider logins and `AGP_HOME`.
+For example, `agp -H hetzner new codex -C /srv/project -p 'Review the diff'`
+uses the checkout on the VM. Relative paths start in the SSH login directory.
+Quote `'~/project'` to let the remote CLI expand it. AGP does no file syncing.
+
+```python
+from agport import Client, Session
+
+vm = Client(remote="hetzner")
+review = Session.create("codex", client=vm, cwd="/srv/project", prompt="Review the diff")
+print(review.wait())
+```
+
+The CLI forwards the command, stdin, output and exit status. Use stdin for
+long prompts or to keep them out of SSH command lines. Only `attach -i`
+requests a terminal. `dashboard` runs on the VM and still needs
+[port forwarding](#observe-and-control) for a local browser.
+
+Python needs SSH support in both installations. It sends one JSON request
+over SSH per `Client.call`. Remote `Session.spawn()` keeps children on that
+host with their normal scope. Initiate SSH from an operator shell. A local
+managed worker's `AGP_PARENT` belongs to its own daemon.
+
+Keep the host with each session ID and turn. If SSH disconnects, a dispatched
+turn may still be running. Reconnect with `agp -H hetzner show ID --json` or
+`wait` before sending again. SSH connection failures normally exit 255 with
+diagnostics on stderr. Python raises `PortError`. AGP never retries the send.
 
 ## Choose how a session runs
 

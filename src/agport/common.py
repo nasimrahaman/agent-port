@@ -145,8 +145,8 @@ def ensure_home():
     return root
 
 
-def frame(body):
-    data = (json.dumps(body, ensure_ascii=False, allow_nan=False) + "\n").encode()
+def frame(body, *, default=None):
+    data = (json.dumps(body, ensure_ascii=False, allow_nan=False, default=default) + "\n").encode()
     if len(data) > MAX_FRAME:
         raise PortError("Message too large")
     return data

@@ -7,6 +7,10 @@
 3. Check for new events with `agp logs ID --after LAST_SEQ --limit 8 --json`. Compare with the last known progress, expected task duration, changed files and active children. A quiet tool call or a buffered transcript can be healthy. The session's `updated` field alone cannot show a stall.
 4. If the job exceeds its agreed budget or clearly cannot progress, check that you control it and that the same turn is still active. `agp interrupt ID` targets whichever turn is running at that moment. Add `--tree` only when cancellation includes descendants. Collect the pinned outcome and inspect partial edits before giving a narrower recovery prompt.
 
+## SSH cannot reach a port
+
+Check `ssh -o BatchMode=yes HOST 'agp --version'` with the same destination. SSH must work without password or host confirmation prompts. Have the operator verify the host and key if authentication fails. Check the non-interactive shell's PATH and keep startup messages off stdout for JSON and MCP. For Python, use compatible AGP installs on both machines. Confirm the remote account and `AGP_HOME` with `agp -H HOST status --json`. This check is passive and can fail before the first daemon-backed command. Inspect the remote port after a disconnect before attempting another send.
+
 ## A correction has no visible effect
 
 Match the `seq` from `send` to `steers` on the original turn. For `pending`, wait again. `delivered` means Codex acknowledged the active turn, Claude started or replayed the matching user message, or a Claude or Antigravity PTY hook returned the correction to the CLI. Check the answer and diff. For `unconfirmed` or `rejected`, read the journal before sending a fresh prompt. A missing acknowledgement can occur even if the provider received the correction. AGP retires an unconfirmed worker before reuse.

@@ -18,8 +18,25 @@ from .session_skills import MODES as SKILL_MODES
 from .skill import SKILL_PROVIDERS, manage
 
 
+def connection_options():
+    options = argparse.ArgumentParser(prog="agp", add_help=False, allow_abbrev=False)
+    options.add_argument(
+        "-H",
+        "--host",
+        "--remote",
+        metavar="[USER@]HOST",
+        help="run the command on an SSH host or alias (before the subcommand)",
+    )
+    return options
+
+
 def parser():
-    top = argparse.ArgumentParser(prog="agp", description="Persistent local agent sessions")
+    top = argparse.ArgumentParser(
+        prog="agp",
+        description="Persistent local agent sessions",
+        parents=[connection_options()],
+        allow_abbrev=False,
+    )
     top.add_argument("--version", action="version", version=f"agport {__version__}")
     sub = top.add_subparsers(dest="command", required=True)
 
@@ -807,6 +824,23 @@ def execute(a):
 
 def main():
     argv = sys.argv[1:]
+    if argv == ["_ssh_request"]:
+        from .ssh import respond
+
+        return respond()
+    # Only parse the global SSH option here. The remote CLI owns everything
+    # after it, including --help, stdin and opaque MCP executable arguments.
+    prefix = connection_options()
+    prefix.add_argument("command", nargs=argparse.REMAINDER)
+    target, flags = prefix.parse_known_args(argv)
+    if target.host is not None:
+        from .ssh import run_cli
+
+        try:
+            run_cli(target.host, [*flags, *target.command])
+        except (OSError, PortError) as exc:
+            prefix.error(str(exc))
+        return
     executable = []
     # Keep server flags opaque to argparse, including its own --help and --json.
     if argv[:2] == ["mcp", "add"] and "--" in argv:

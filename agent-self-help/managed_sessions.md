@@ -29,7 +29,7 @@ The parent is the caller's scope. A child can select a different provider or bac
 
 | Input | Check |
 | --- | --- |
-| `-C` and `--add-dir` | `Client.create` resolves paths in the caller. A child can request only extra directories granted to its parent. [`providers.launch`](../src/agport/providers.py) rechecks that each canonical directory still exists. |
+| `-C` and `--add-dir` | [`resolve_paths`](../src/agport/client.py) expands paths on the destination before local RPC. A child can request only extra directories granted to its parent. [`providers.launch`](../src/agport/providers.py) rechecks that each canonical directory still exists. |
 | `--model` and `--effort` | `Port.create` checks the model identifier's syntax. [`check_effort`](../src/agport/options.py) checks the provider's declared levels. The installed model can reject an otherwise valid level. A turn override leaves the stored session default unchanged. |
 | `--instructions` | Session settings carry standing instructions separately from the turn prompt. Look for each provider's instruction channel in [the launch path](providers.md). |
 | `--output-schema` | [`cli.read_schema`](../src/agport/cli.py) loads a file. The API takes an object. [`_validate_schema` and `validate_answer`](../src/agport/options.py) enforce an object schema, a 64 KiB schema limit, local references and Draft 2020-12 validation. |
