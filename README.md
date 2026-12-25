@@ -31,11 +31,16 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-### Upgrading to 0.4.0
+### Upgrading to 0.4.1
 
-This release adds [Antigravity](#antigravity-cli), [API gateways](#api-gateways-and-keys),
+Version 0.4.1 adds [SSH access](#run-agp-over-ssh) from the CLI and Python,
+[turn and session budgets](#limit-token-use-and-cost), and
+[MCP tool filters, approvals and custom headers](#choose-which-servers-and-tools-a-worker-can-use).
+For `Client(remote="hetzner")`, upgrade `agport` on both machines.
+
+Version 0.4.0 added [Antigravity](#antigravity-cli), [API gateways](#api-gateways-and-keys),
 per-session [skills](#assign-skills-to-one-session) and [MCP servers](#assign-mcp-servers).
-Check these changes before upgrading a supervisor.
+If you're upgrading from 0.3.x or earlier, check these changes to supervisor behavior.
 
 - New and adopted coding sessions request [automatic permission review](#automatic-permission-review).
   Use `--permission-mode default` to keep the provider's policy.
@@ -131,7 +136,7 @@ long prompts or to keep them out of SSH command lines. Only `attach -i`
 requests a terminal. `dashboard` runs on the VM and still needs
 [port forwarding](#observe-and-control) for a local browser.
 
-Python needs SSH support in both installations. It sends one JSON request
+Python needs `agport` 0.4.1 or later on both machines. It sends one JSON request
 over SSH per `Client.call`. Remote `Session.spawn()` keeps children on that
 host with their normal scope. Initiate SSH from an operator shell. A local
 managed worker's `AGP_PARENT` belongs to its own daemon.
