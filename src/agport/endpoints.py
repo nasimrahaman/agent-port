@@ -165,22 +165,23 @@ def codex_args(url, headers):
     ]
 
 
-def resolve(provider, profile, env):
+def resolve(provider, profile, env, *, source=None):
     """Translate a validated profile to provider-native settings, without changing os.environ."""
+    source = os.environ if source is None else source
     key_var, url_var = KEYS[provider], URLS[provider]
     if provider == "agy":
         env.pop("GOOGLE_API_KEY", None)
     if profile is None:
         # Preserve native logins unless an API key or gateway was configured.
-        token = provider == "claude" and bool(os.getenv("ANTHROPIC_AUTH_TOKEN"))
-        source = "ANTHROPIC_AUTH_TOKEN" if token else key_var
-        if provider == "agy" and os.getenv("AGY_ADC_AUTH") == "true":
+        token = provider == "claude" and bool(source.get("ANTHROPIC_AUTH_TOKEN"))
+        key_source = "ANTHROPIC_AUTH_TOKEN" if token else key_var
+        if provider == "agy" and source.get("AGY_ADC_AUTH") == "true":
             profile = {"adc": True}
-        elif source in os.environ or os.getenv(url_var):
-            profile = {"api_key_env": source}
+        elif key_source in source or source.get(url_var):
+            profile = {"api_key_env": key_source}
             if token:
                 profile["auth_token"] = True
-            if url := os.getenv(url_var):
+            if url := source.get(url_var):
                 profile["base_url"] = url
         else:
             secrets = tuple(env[k] for k in NATIVE[provider] if env.get(k))
@@ -200,8 +201,8 @@ def resolve(provider, profile, env):
     if "api_key_file" in profile:
         value = (private_file(profile["api_key_file"]) or "").strip()
     else:
-        value = os.getenv(profile["api_key_env"], "").strip()
-    headers = {k: os.getenv(ref, "").strip() for k, ref in profile.get("header_env", {}).items()}
+        value = source.get(profile["api_key_env"], "").strip()
+    headers = {k: source.get(ref, "").strip() for k, ref in profile.get("header_env", {}).items()}
     secrets = (value, *headers.values())
     if not all(secrets):
         return Endpoint(env, [], (), hostname, "api_key", missing=True)
@@ -234,7 +235,8 @@ def resolve(provider, profile, env):
 class Endpoints:
     """Keep previously identified credential sources out of unrelated subprocesses."""
 
-    def __init__(self, root=None, references=()):
+    def __init__(self, root=None, references=(), *, environ=None):
+        self.environ = os.environ if environ is None else environ
         self.root = root or home()
         self.references = set(references)
 
@@ -245,8 +247,10 @@ class Endpoints:
         self.references.update(sources)
         # Also filter duplicate exports (e.g. a second variable holding the same URI).
         if sources:
-            values = {os.getenv(k) for k in sources}
-            self.references.update(k for k, v in os.environ.items() if len(v) >= 8 and v in values)
+            values = {self.environ.get(k) for k in sources}
+            self.references.update(
+                k for k, v in self.environ.items() if len(v) >= 8 and v in values
+            )
         config = provider_settings(data)
         for settings in config.values():
             for profile in settings.get("endpoints", {}).values():
@@ -266,7 +270,7 @@ class Endpoints:
             self.references.add(options["api_key_env"])
 
     def environment(self, provider=None):
-        env = os.environ.copy()
+        env = self.environ.copy()
         env.pop("AGP_ALLOW_BYPASS", None)
         for name in self.references:
             env.pop(name, None)
@@ -293,11 +297,11 @@ class Endpoints:
                     if ancestor["provider"] != provider:
                         raise PortError("Select an explicitly granted endpoint for this provider")
             profile = named(config, provider, name) if name is not None else None
-        endpoint = resolve(provider, profile, self.environment(provider))
+        endpoint = resolve(provider, profile, self.environment(provider), source=self.environ)
         # A file-backed key can also be exported under an old variable name.
         # Drop aliases before launch and keep them filtered after key rotation.
         if endpoint.auth_mode == "api_key":
-            for name, value in os.environ.items():
+            for name, value in self.environ.items():
                 if (
                     len(value) >= 8
                     and value in endpoint.secrets
@@ -309,7 +313,7 @@ class Endpoints:
         if session.get("mcp"):
             selected = mcp_registry.select(registry, session["mcp"])
             endpoint.mcp_servers, values = mcp_registry.resolve(
-                mcp_registry.restrict(selected, session)
+                mcp_registry.restrict(selected, session), self.environ
             )
             endpoint.secrets = tuple(
                 sorted(set(endpoint.secrets).union(values), key=len, reverse=True)

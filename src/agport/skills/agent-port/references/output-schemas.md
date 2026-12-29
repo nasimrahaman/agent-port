@@ -6,6 +6,12 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 
 `agp skill status --json` returns `action`, `source` (the bundled directory) and `providers` keyed by provider. Each entry gives `detected` (CLI on PATH), `path`, `status`, `target` (raw symlink target or null) and `changed`. Possible states are `installed`, `missing`, `conflict`, `broken` and `error`. Install and uninstall use the same schema with the resulting state. Check per-provider `error` on exit 1. Other providers may have succeeded. If auto-detection finds no CLI, install returns a top-level `error`.
 
+## Foreground results
+
+`run --json` returns one terminal object. `run --stream-json` emits version 1 records with `type` equal to `kind`, per-invocation `seq` and Unix `at`. Consume `message.text` and structured `data` such as `tool_call` and `tool_output` by `call_id`. Journal byte limits do not truncate this stream. Treat the payloads as sensitive.
+
+The terminal object has `type="result"`, `provider`, `native_id` when known, `status` (`completed`, `failed` or `interrupted`), `is_error`, `exit_code`, `result` (answer or diagnostic), `error` and `usage`. Schema-constrained successes include `structured_output`. Resumed usage may be `partial`. Exit 124 here means the worker was interrupted. Only a managed wait timeout leaves a turn running.
+
 ## Managed records
 
 | Operation | JSON result |

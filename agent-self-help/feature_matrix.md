@@ -27,6 +27,16 @@ A bold backend is the default. **Busy send** describes a plain `send` while a pr
 - A valid effort override while busy, or an active compaction, routes plain `send` to the queue. For explicit guards and delivery states see [managed sessions](managed_sessions.md). Only Claude accepts compact instructions.
 - **Model** means AGP checks usage as model reports arrive. Claude estimates from assistant events and reconciles results. Codex exec can exceed a cap before completion. See [events and budgets](events_and_budgets.md).
 
+## Foreground runs
+
+All three coding providers support [one foreground turn](architecture.md#foreground-execution) on `exec` or `protocol`. `capabilities()` reports `foreground` and `ephemeral` per backend. Native skills, named MCP servers, schema and per-turn budgets follow the managed matrix. There is no PTY, worktree setup, child supervision or shared budget. Echo runs offline, with no native ID.
+
+| History control | Codex | Claude | Antigravity |
+| --- | --- | --- | --- |
+| `--resume NATIVE_ID` | Both | Both | Both |
+| `--continue` | Use explicit ID | Both | Both |
+| `--ephemeral` | New threads only | Exec only | Reject |
+
 ## Provider-specific controls
 
 | Control | Codex | Claude | Antigravity |
@@ -34,7 +44,8 @@ A bold backend is the default. **Busy send** describes a plain `send` while a pr
 | Default permission request | `auto` | `auto` | `auto` |
 | Other modes | `default`, `workspace`, `bypass` | `default`, `workspace`, `bypass` | `default`, `workspace`, `bypass`, `accept-edits`, `plan` |
 | Effort levels accepted by AGP | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` | `low`, `medium`, `high`, `xhigh`, `max` | `none`, `low`, `medium`, `high`, `xhigh`, `max` |
-| Extra provider permission rules | — | — | `sandbox`, `allowed_tools`, `disallowed_tools`, `tool_permission` |
+| Extra provider permission rules | — | `allowed_tools` and `disallowed_tools` for built-ins | `sandbox`, `allowed_tools`, `disallowed_tools`, `tool_permission` |
+| `--no-agp-tools` on `new` | Yes | Yes | Yes |
 | Native skill delivery | App-server extra roots | Private plugin | Extra workspace |
 | Named MCP header references, per-tool approval and filtering | Yes | Yes | Yes |
 | Opt-in `strict_mcp` | Reject | Yes | Reject |

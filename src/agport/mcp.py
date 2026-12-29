@@ -123,6 +123,10 @@ TOOLS = {
                 **NUMBER,
                 "description": "Maximum open direct AGP children. Zero disables delegation.",
             },
+            "no_agp_tools": {
+                **BOOL,
+                "description": "Omit the AGP MCP server and delegation instructions. Disables children.",
+            },
             "add_dirs": {
                 "type": "array",
                 "items": TEXT,

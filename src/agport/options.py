@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 from pathlib import Path
 
 from . import mcp_registry, permissions, session_skills
@@ -10,6 +11,34 @@ from .adapters import ADAPTERS
 from .common import BUDGET_KEYS, EFFORTS, PortError, session_options
 
 SCHEMA_BYTES = 64 * 1024
+
+
+def check_prompt(prompt, backend=None, provider=None):
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 250000:
+        raise PortError("Expected a nonempty prompt of at most 250000 characters")
+    if (
+        provider == "agy"
+        and backend == "exec"
+        and ("\0" in prompt or len(prompt.encode()) >= 131072)
+    ):
+        raise PortError(
+            "agy exec prompts must be smaller than 128 KiB and contain no NUL. Use protocol for larger prompts."
+        )
+    if backend == "pty":
+        if any((ord(c) < 32 and c not in "\t\n\r") or c == "\x7f" for c in prompt):
+            raise PortError("PTY prompts cannot contain terminal control characters")
+        # A cold start uses a positional argument, subject to the OS argument limit.
+        if len(prompt.encode()) >= 131072:
+            raise PortError(
+                "PTY prompts must be smaller than 128 KiB. Use protocol for larger prompts."
+            )
+
+
+def check_model(model):
+    if model is not None and (
+        not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][\w.:/-]{0,127}", model)
+    ):
+        raise PortError("Invalid model")
 
 
 def check_effort(provider, effort):
@@ -62,6 +91,31 @@ def validate_answer(schema, answer):
         )
 
 
+def claude_tools(options, parent):
+    for key in ("allowed_tools", "disallowed_tools"):
+        if (
+            parent
+            and parent["provider"] == "claude"
+            and key in parent
+            and options.setdefault(key, parent[key]) != parent[key]
+        ):
+            raise PortError("Children inherit Claude tool restrictions")
+        if key not in options:
+            continue
+        names = options[key]
+        if not isinstance(names, list) or not all(
+            isinstance(name, str)
+            and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,127}", name)
+            and name.lower() != "default"
+            and not name.lower().startswith("mcp__")
+            for name in names
+        ):
+            raise PortError(f"{key} must contain individual Claude built-in tool names")
+        options[key] = list(dict.fromkeys(names))
+    if set(options.get("allowed_tools", [])) & set(options.get("disallowed_tools", [])):
+        raise PortError("A Claude tool cannot be both allowed and denied")
+
+
 async def validate_options(provider, backend, parent, child_limit, options):
     options = {k: v for k, v in options.items() if v is not None}
     if "strict_mcp" in options and type(options["strict_mcp"]) is not bool:
@@ -88,6 +142,16 @@ async def validate_options(provider, backend, parent, child_limit, options):
     unsupported = options.keys() - set(session_options(provider, backend))
     if unsupported:
         raise PortError(f"{provider}/{backend} does not support {', '.join(sorted(unsupported))}")
+    if "no_agp_tools" in options and type(options["no_agp_tools"]) is not bool:
+        raise PortError("no_agp_tools must be a boolean")
+    if options.get("no_agp_tools"):
+        if options.get("skill_mode") == "mcp" or (
+            parent and parent.get("skill_mode") == "mcp" and options.get("skills")
+        ):
+            raise PortError("MCP skills require the AGP tools. Use native skills.")
+        if options.get("max_children", 0) != 0:
+            raise PortError("no_agp_tools requires max_children=0")
+        options.setdefault("max_children", 0)
     mcp_registry.session_tools(options, parent)
     if "permission_mode" in options:
         modes = ADAPTERS[provider].permission_modes
@@ -100,6 +164,8 @@ async def validate_options(provider, backend, parent, child_limit, options):
             raise PortError("Children cannot change the inherited permission_mode")
         if inherited is not None:
             options["permission_mode"] = inherited
+    if provider == "claude":
+        claude_tools(options, parent)
     if provider == "agy":
         from .agy import validate
 

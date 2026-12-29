@@ -38,6 +38,12 @@ def can_steer(provider, backend):
     )
 
 
+def can_disable_history(provider, backend):
+    return backend != "pty" and (
+        provider in ("codex", "echo") or (provider == "claude" and backend == "exec")
+    )
+
+
 def select_backend(provider, backend=None):
     if provider not in PROVIDERS:
         raise PortError(f"Unknown provider. Choose from {', '.join(PROVIDERS)}")
@@ -65,6 +71,7 @@ def session_options(provider, backend):
             [
                 "effort",
                 "permission_mode",
+                "no_agp_tools",
                 "instructions",
                 "skills",
                 "skill_mode",
@@ -98,6 +105,8 @@ def capabilities():
                     "persistent": backend != "exec",
                     "interactive": backend == "pty",
                     "structured_events": backend != "pty",
+                    "foreground": backend != "pty",
+                    "ephemeral": can_disable_history(provider, backend),
                     "resume": provider != "echo",
                     "steer": can_steer(provider, backend),
                     "queue": provider in ADAPTERS,

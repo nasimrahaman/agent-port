@@ -127,11 +127,18 @@ cfg = workspace / ".agents"
 assigned = sorted(p.parent.name for p in cfg.glob("skills/*/SKILL.md"))
 if not pty:
     assert ("--disable-slash-commands" in args) == (not assigned)
-servers = json.loads((cfg / "mcp_config.json").read_text())["mcpServers"]
-server = servers["agp"]
-assert server["args"][-1] == os.environ["AGP_PARENT"]
-assert "mcp(agp/*)" in settings["permissions"]["allow"]
-native = option("--conversation") or "91d62cfd-0c1a-4258-afed-" + os.environ["AGP_PARENT"]
+servers = {}
+if "--add-dir" in args and (cfg / "mcp_config.json").exists():
+    servers = json.loads((cfg / "mcp_config.json").read_text())["mcpServers"]
+if os.getenv("AGP_FIXTURE_NO_AGP_TOOLS") == "1":
+    assert "agp" not in servers and "mcp(agp/*)" not in settings["permissions"]["allow"]
+else:
+    server = servers["agp"]
+    assert server["args"][-1] == os.environ["AGP_PARENT"]
+    assert "mcp(agp/*)" in settings["permissions"]["allow"]
+native = option("--conversation") or "91d62cfd-0c1a-4258-afed-" + (
+    os.getenv("AGP_PARENT") or "000000000001"
+)
 state = Path.home() / native
 n = int(state.read_text()) if state.exists() else 0
 if path := os.getenv("AGP_AGY_TRACE"):
@@ -141,7 +148,9 @@ if path := os.getenv("AGP_AGY_TRACE"):
                 {
                     "argv": args,
                     "assigned": assigned,
-                    "instructions": (cfg / "rules/agent-port.md").read_text(),
+                    "instructions": (cfg / "rules/agent-port.md").read_text()
+                    if (cfg / "rules/agent-port.md").exists()
+                    else "",
                     "servers": list(servers),
                     "settings": settings,
                     "key": os.getenv("GEMINI_API_KEY") == "secret-agy-456",

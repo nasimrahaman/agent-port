@@ -117,11 +117,13 @@ class Meter:
         if self.failure:
             raise BudgetExceeded(self.failure)
 
-    def verify(self):
+    def verify(self, *, native_cost_reported=False):
         required = set(self.turn)
         if self.owners:
             required.update(self.owners[self.sid])
         missing = required - self.spent.keys()
+        if native_cost_reported and not self.owners:
+            missing.discard("cost_usd")
         if missing:
             raise PortError("budget_unavailable: provider omitted " + ", ".join(sorted(missing)))
 

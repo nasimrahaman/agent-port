@@ -46,6 +46,11 @@ def exercise(prompt):
 
 
 def answer(prompt, resumed):
+    if prompt == "echo-runtime":
+        return " ".join(
+            os.environ.get(key, "absent")
+            for key in ("SANDBOX_ACCESS_TOKEN", "CUSTOM_PRIVATE", "OPENAI_API_KEY", "RUN_LABEL")
+        )
     if prompt == "echo-mcp" and provider == "claude":
         config = Path(args[args.index("--mcp-config") + 1])
         servers = json.loads(config.read_text())["mcpServers"]
@@ -146,6 +151,29 @@ def claude():
             permissionMode=claude_mode(),
         )
         exercise(prompt)
+        if prompt == "proxy-error":
+            emit(
+                type="result",
+                subtype="error",
+                is_error=True,
+                result="HTTP 402 " + os.environ["SANDBOX_ACCESS_TOKEN"],
+            )
+            sys.exit(1)
+        if prompt == "big-output":
+            emit(
+                type="assistant",
+                message={
+                    "content": [{"type": "tool_use", "id": "full", "name": "Read", "input": {}}]
+                },
+            )
+            emit(
+                type="user",
+                message={
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "full", "content": "a" * 1_100_000}
+                    ]
+                },
+            )
         if prompt.startswith("steer-"):
             assert streaming and "--replay-user-messages" in args
             for _ in range(2 if prompt == "steer-two" else 1):
@@ -293,7 +321,13 @@ def claude():
             },
         )
         if prompt == "structured" and "--json-schema" in args:
-            emit(type="result", subtype="success", result="", structured_output={"ok": True})
+            emit(
+                type="result",
+                subtype="success",
+                result="",
+                structured_output={"ok": True},
+                total_cost_usd=0.1,
+            )
         else:
             emit(type="result", subtype="success", result=text)
         if not streaming or prompt == "exit-after":
@@ -503,7 +537,7 @@ def codex():
         if existing := os.environ.get("AGP_FIXTURE_WRITABLE_ROOT"):
             config["sandbox_workspace_write"] = {"writable_roots": [existing]}
         emit(id=start["id"], result={"config": config})
-        if "mcp_servers.agp" not in str(args):
+        if "mcp_servers.agp" not in str(args) and os.getenv("AGP_FIXTURE_NO_AGP_TOOLS") != "1":
             return
         start = read()
     trace(start=start)
@@ -747,7 +781,13 @@ if __name__ == "__main__":
                 "pid": os.getpid(),
             }
         )
-    if provider == "claude":
+    if os.getenv("AGP_FIXTURE_NO_AGP_TOOLS") == "1":
+        assert "agport.mcp" not in str(args) and "mcp_servers.agp" not in str(args)
+        assert "mcp__agp__" not in str(args) and "AGP delegation" not in str(args)
+        if "--mcp-config" in args:
+            path = Path(args[args.index("--mcp-config") + 1])
+            assert "agp" not in json.loads(path.read_text())["mcpServers"]
+    elif provider == "claude":
         config = args[args.index("--mcp-config") + 1]
         if not config.startswith("{"):
             config = Path(config).read_text()

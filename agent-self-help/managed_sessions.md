@@ -9,6 +9,7 @@ Start here if a turn ran twice, the wrong answer came back, a child acquired une
 - [`Client.create` and `Session.spawn`](../src/agport/client.py) assemble requests. [`Port.dispatch` and `Port.create`](../src/agport/daemon.py) serialize registry changes, resolve the backend, check the parent and apply [`validate_options`](../src/agport/options.py) and [`Endpoints.validate`](../src/agport/endpoints.py). Validate before creating files and durable rows.
 - IDs are 12 lowercase hex characters. Names are unique among open sessions and cannot look like IDs. Use IDs in persistent references. A name can be reused after close.
 - `AGP_MAX_DEPTH`, `AGP_MAX_CHILDREN` and `AGP_MAX_JOBS` limit depth, open direct children and concurrent turns separately. `max_children=0` disables further spawning. The injected AGP server still supports progress reports.
+- `no_agp_tools=True` also omits that server and the delegation hint. The worker keeps `AGP_PARENT` for command scope.
 - `--worktree` creates branch `agp/<id>` at `HEAD` in `AGP_HOME/worktrees/<id>`. Creation with a prompt reserves a job slot while Git runs. Close leaves the checkout and branch intact. `diff` combines current Git status and tracked changes against `HEAD`. Other writers in a shared workspace contribute to that output.
 
 ### What a child inherits
@@ -22,6 +23,7 @@ The parent is the caller's scope. A child can select a different provider or bac
 | Model, effort, instructions, output schema | Child's own defaults | Any valid choice for the target. |
 | Runtime, child and [spending limits](events_and_budgets.md) | Parent's configured caps | Equal or tighter caps. An inherited USD cap requires Claude exec or protocol. |
 | [Permission mode](permissions_and_endpoints.md) | Same mode on the same provider. A different coding provider uses AGP's default. | No mode change. Antigravity-specific grants are checked in [`agy.validate`](../src/agport/agy.py). |
+| Claude built-in tools | A Claude child inherits a Claude parent's allow and deny lists. | The child cannot change an inherited list. MCP access is configured separately. |
 | Endpoint | Same-provider explicit selection carries over | Another named profile requires a grant. Cross-provider defaults require explicit selection and a grant. |
 | [Skills and named MCP servers](mcp_and_skills.md) | No assignments | A subset by name. Skill mode and tool restrictions carry over. A strict parent always requires strict children. |
 

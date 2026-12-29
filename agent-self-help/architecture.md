@@ -4,6 +4,17 @@
 
 AGP runs one Python daemon per private `AGP_HOME`. Clients submit local requests, an asyncio loop owns the session registry and SQLite writer, and external coding CLIs do the model work. Start here to trace a missing reply.
 
+## Foreground execution
+
+`agp run`, `agport.run` and `await agport.arun(...)` share [`foreground.py`](../src/agport/foreground.py). The caller owns the process and serializes access to a saved native ID. This path has no client RPC, daemon, Store or registry lock. Scoped callers cannot start an independent foreground turn. See [commands](../src/agport/skills/agent-port/references/commands.md#foreground-turns) and [results](../src/agport/skills/agent-port/references/output-schemas.md#foreground-results).
+
+1. `_prepare` resolves paths, validates options and creates an invocation-local `Endpoints` from a snapshot of the environment. Keep secrets out of session options. Concurrent runs must never mutate `os.environ`.
+2. `_execute` runs a [`Worker`](../src/agport/providers.py) with the same provider adapters as managed turns. `no_agp_tools` omits the AGP server, preapprovals and delegation hint. Explicit MCP servers and native skills still work.
+3. `RunStream` uses `ProviderEvents` and `Accounting` with a synchronous callback. Redact before delivery. No raw provider dumps or managed journal detail caps apply. On a resumed turn the previous cumulative usage is unknown. A native Claude USD budget still applies to its process.
+4. Close the worker before returning the result. CLI signals cancel the task. SDK cancellation re-raises `CancelledError` after cleanup. The CLI and sync SDK own a short-lived event loop with a timer for restricted hosts where thread wakeups fail. Keep the async caller's loop and signal handlers untouched.
+
+Test with `python -m unittest discover -s tests -p test_foreground.py -v`. Fixtures check overlapping credentials, native resume, history controls, stream delivery, schema retries and process cleanup.
+
 ## Trace one request
 
 ```text
