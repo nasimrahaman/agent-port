@@ -33,9 +33,15 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-### Upgrading to 0.4.1
+### Upgrading to 0.4.2
 
-Version 0.4.1 adds [SSH access](#run-agp-over-ssh) from the CLI and Python,
+Version 0.4.2 adds [`agp run`](#run-one-turn-in-the-foreground), `agport.run`
+and `agport.arun` for one foreground turn without a daemon. Each run can use
+fresh credentials, stream JSON events and resume a native conversation.
+You can also select Claude's built-in tools with `--tools` and omit AGP's
+delegation tools from managed sessions with `agp new --no-agp-tools`.
+
+Version 0.4.1 added [SSH access](#run-agp-over-ssh) from the CLI and Python,
 [turn and session budgets](#limit-token-use-and-cost), and
 [MCP tool filters, approvals and custom headers](#choose-which-servers-and-tools-a-worker-can-use).
 For `Client(remote="hetzner")`, upgrade `agport` on both machines.
