@@ -33,9 +33,13 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-### Upgrading to 0.4.2
+### Upgrading to 0.4.3
 
-Version 0.4.2 adds [`agp run`](#run-one-turn-in-the-foreground), `agport.run`
+Version 0.4.3 lets `agp run` and managed sessions tolerate stray warnings
+on provider stdout with `exec` and `protocol`. Malformed JSON objects still
+fail the turn, including during a Claude steering follow-up.
+
+Version 0.4.2 added [`agp run`](#run-one-turn-in-the-foreground), `agport.run`
 and `agport.arun` for one foreground turn without a daemon. Each run can use
 fresh credentials, stream JSON events and resume a native conversation.
 You can also select Claude's built-in tools with `--tools` and omit AGP's
