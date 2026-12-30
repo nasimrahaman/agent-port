@@ -33,7 +33,16 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-### Upgrading to 0.4.4
+### Upgrading to 0.4.5
+
+Version 0.4.5 fixes token accounting for `agp run agy --continue`. Earlier
+turns no longer count against the current turn's budget. Foreground Codex
+exec resumes now report per-call usage even without a token cap.
+
+Use `--builtin-tools` to select Claude built-ins and `--approve-tool` to
+preapprove a Claude tool or an Antigravity rule. Existing flags keep their
+behavior. Check `agp providers --json` for `allowed_tools_effect` and
+`workspace_policy`.
 
 Version 0.4.4 adds `agp run codex --continue` and Python `continue_session=True`
 on both `exec` and `protocol`. Codex resumes the latest conversation in the
