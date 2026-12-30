@@ -86,6 +86,8 @@ The second send uses high effort. Python `Session.create`, `parent.spawn`, `Clie
 | --- | --- | --- |
 | `--effort high` | `effort="high"` | Session default on creation. On `send`, override only that turn by managed ID or name on `exec` or `protocol`. |
 | `--permission-mode workspace` | `permission_mode="workspace"` | Operator `new` or `adopt` accepts `auto`, `default`, `workspace` or opt-in `bypass` on Codex, Claude and agy. |
+| `--builtin-tools Read,Bash` | `builtin_tools=["Read","Bash"]` | Select Claude built-ins for `new` or `run`. Empty disables built-ins. This adds no approvals. |
+| `--approve-tool Read` | `approved_tools=["Read"]` | Preapprove a selected Claude built-in or an agy permission rule. Repeat for more. |
 | `--instructions TEXT` | `instructions="Review only."` | Append standing instructions at provider startup, including resumes. Keep task input in `prompt`. |
 | `--skill DIR` | `skills=["./skills/review"]` | Assign a skill on `new` or `adopt`. Repeat for more. Children can pass along selected names. |
 | `--skill-mode mcp` | `skill_mode="mcp"` | Select AGP's compatibility reader. The default for new assignments is `native`. |
@@ -147,7 +149,7 @@ Read `effective_permission_mode` on the turn. A match confirms the request. If t
 
 Use `agp new agy --effort high -p "Review the diff" --wait`, Python `Session.create("agy", prompt="Review the diff")` or MCP `new(provider="agy", prompt="Review the diff")`. Use `--backend pty` for interactive approval and `agp attach ID -i` during the turn. Prefer protocol if the first prompt needs MCP tools, which may still be loading at PTY startup. Exec and the first PTY prompt pass text as process arguments. All three modes resume by conversation ID. Use `context` for an estimate. Manual compaction is unavailable.
 
-Operators can set `--permission-mode plan`, `--sandbox`, repeatable `--allow-tool` and `--deny-tool` rules, `--tool-permission` and a private `--mcp-config` JSON file. Python and standalone MCP use `permission_mode`, `sandbox`, `allowed_tools`, `disallowed_tools`, `tool_permission` and `mcp_config`. Children inherit these settings. Read `denied` events before retrying failed turns.
+Operators can set `--permission-mode plan`, `--sandbox`, repeatable `--approve-tool` and `--deny-tool` rules, `--tool-permission` and a private `--mcp-config` JSON file. Python and standalone MCP use `permission_mode`, `sandbox`, `approved_tools`, `disallowed_tools`, `tool_permission` and `mcp_config`. Approval rules leave the agy tool catalog intact. Children inherit these settings. Read `denied` events before retrying failed turns.
 
 ## Context and compaction
 

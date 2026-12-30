@@ -112,6 +112,12 @@ def capabilities():
                     "steer": can_steer(provider, backend),
                     "queue": provider in ADAPTERS,
                     "session_options": session_options(provider, backend),
+                    "allowed_tools_effect": ADAPTERS[provider].allowed_tools_effect
+                    if provider in ADAPTERS
+                    else None,
+                    "workspace_policy": ADAPTERS[provider].workspace_policy
+                    if provider in ADAPTERS
+                    else None,
                     "budget_enforcement": budget_enforcement(provider, backend),
                     "permission_modes": list(ADAPTERS[provider].permission_modes)
                     if provider in ADAPTERS

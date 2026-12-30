@@ -21,6 +21,8 @@ Use this page when a CLI works in the shell but fails under AGP, when a child ge
 
 ### Where evidence comes from
 
+`agp providers --json` describes the requested workspace policy in `workspace_policy`. Check the turn for evidence of the actual mode. For provider tool controls, `allowed_tools_effect` explains legacy behavior. Prefer separate `builtin_tools` and `approved_tools` for new callers. Claude persists an empty approval list with a selection to prevent child sessions from adding grants. [Tool control tests](../tests/test_tool_controls.py) cover both launch paths and inherited settings.
+
 | Provider | Evidence and traps |
 | --- | --- |
 | Codex | `Codex.start` reads the protocol reply. `workspace` and `bypass` both use `never` approvals, so confirm the sandbox too. AGP rejects an unconfirmed explicit workspace or bypass policy here before sending the prompt. `auto` requests workspace write with on-request approvals and automatic review. A user reviewer is evidence of fallback. |

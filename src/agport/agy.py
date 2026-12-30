@@ -52,7 +52,7 @@ def validate(options, parent):
         raise PortError("Invalid agy tool_permission")
     if "sandbox" in options and type(options["sandbox"]) is not bool:
         raise PortError("sandbox must be a boolean")
-    for key in ("allowed_tools", "disallowed_tools"):
+    for key in ("approved_tools", "allowed_tools", "disallowed_tools"):
         rules = options.get(key, [])
         if not isinstance(rules, list) or not all(
             isinstance(s, str) and s.isprintable() and 0 < len(s) <= 1024 for s in rules
@@ -62,6 +62,7 @@ def validate(options, parent):
         for key in (
             "sandbox",
             "tool_permission",
+            "approved_tools",
             "allowed_tools",
             "disallowed_tools",
             "mcp_config",
@@ -113,7 +114,7 @@ def command(session, spec, server, hint, effort, prompt):
         settings["toolPermission"] = permission
     allow = [f"mcp({name}/*)" for name in spec.approved]
     allow.extend(f"mcp({name}/{t})" for name, tools in spec.approved_tools.items() for t in tools)
-    allow.extend(session.get("allowed_tools", []))
+    allow.extend(session.get("approved_tools", session.get("allowed_tools", [])))
     settings["permissions"] = {"allow": allow}
     # agy can prompt for a guessed tool before consulting the server's catalog.
     # Apply explicit denies locally as well as at the relay.
