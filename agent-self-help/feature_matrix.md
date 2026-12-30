@@ -44,7 +44,11 @@ All three coding providers support [one foreground turn](architecture.md#foregro
 | Default permission request | `auto` | `auto` | `auto` |
 | Other modes | `default`, `workspace`, `bypass` | `default`, `workspace`, `bypass` | `default`, `workspace`, `bypass`, `accept-edits`, `plan` |
 | Effort levels accepted by AGP | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` | `low`, `medium`, `high`, `xhigh`, `max` | `none`, `low`, `medium`, `high`, `xhigh`, `max` |
-| Extra provider permission rules | — | `allowed_tools` and `disallowed_tools` for built-ins | `sandbox`, `allowed_tools`, `disallowed_tools`, `tool_permission` |
+| `workspace_policy` | `workspace-write` | `accept-edits` | `accept-edits` |
+| `builtin_tools` selection | Reject | Yes | Reject |
+| `approved_tools` preapproval | Reject | Built-ins | Permission rules |
+| `allowed_tools_effect` | None | `select_and_approve` | `approve` |
+| Other provider permission rules | — | `disallowed_tools` | `sandbox`, `disallowed_tools`, `tool_permission` |
 | `--no-agp-tools` on `new` | Yes | Yes | Yes |
 | Native skill delivery | App-server extra roots | Private plugin | Extra workspace |
 | Named MCP header references, per-tool approval and filtering | Yes | Yes | Yes |

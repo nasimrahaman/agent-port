@@ -13,6 +13,8 @@ class Adapter:
     status_args: tuple[str, ...]
     api_key: str
     base_url: str
+    workspace_policy: str
+    allowed_tools_effect: str | None = None
     backends: tuple[str, ...] = BACKENDS
     options: tuple[str, ...] = ()
     permission_modes: tuple[str, ...] = ("default", "auto", "workspace", "bypass")
@@ -97,6 +99,7 @@ ADAPTERS = {
         ("login", "status"),
         "OPENAI_API_KEY",
         "OPENAI_BASE_URL",
+        workspace_policy="workspace-write",
         launch_effort=False,
     ),
     "claude": Claude(
@@ -106,7 +109,15 @@ ADAPTERS = {
         ("auth", "status", "--json"),
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_BASE_URL",
-        options=("strict_mcp", "allowed_tools", "disallowed_tools"),
+        workspace_policy="accept-edits",
+        allowed_tools_effect="select_and_approve",
+        options=(
+            "strict_mcp",
+            "builtin_tools",
+            "approved_tools",
+            "allowed_tools",
+            "disallowed_tools",
+        ),
     ),
     "agy": Antigravity(
         "agy",
@@ -115,10 +126,13 @@ ADAPTERS = {
         ("login", "--status"),
         "GEMINI_API_KEY",
         "GOOGLE_GEMINI_BASE_URL",
+        workspace_policy="accept-edits",
+        allowed_tools_effect="approve",
         compact=False,
         permission_modes=("default", "workspace", "accept-edits", "auto", "plan", "bypass"),
         options=(
             "sandbox",
+            "approved_tools",
             "allowed_tools",
             "disallowed_tools",
             "tool_permission",

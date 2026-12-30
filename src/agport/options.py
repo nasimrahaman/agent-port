@@ -92,7 +92,7 @@ def validate_answer(schema, answer):
 
 
 def claude_tools(options, parent):
-    for key in ("allowed_tools", "disallowed_tools"):
+    for key in ("builtin_tools", "approved_tools", "allowed_tools", "disallowed_tools"):
         if (
             parent
             and parent["provider"] == "claude"
@@ -112,7 +112,16 @@ def claude_tools(options, parent):
         ):
             raise PortError(f"{key} must contain individual Claude built-in tool names")
         options[key] = list(dict.fromkeys(names))
-    if set(options.get("allowed_tools", [])) & set(options.get("disallowed_tools", [])):
+    # A selection alone grants no approvals. Persist the empty grant so a
+    # same-provider child cannot add approvals to its parent's selection.
+    if "builtin_tools" in options:
+        options.setdefault("approved_tools", [])
+    approved = set(options.get("approved_tools", []))
+    selected = set(options.get("builtin_tools", []))
+    if "builtin_tools" in options and not approved <= selected:
+        raise PortError("Claude approved_tools must be a subset of builtin_tools")
+    enabled = selected | approved | set(options.get("allowed_tools", []))
+    if enabled.intersection(options.get("disallowed_tools", [])):
         raise PortError("A Claude tool cannot be both allowed and denied")
 
 
@@ -170,6 +179,8 @@ async def validate_options(provider, backend, parent, child_limit, options):
         from .agy import validate
 
         validate(options, parent)
+    if "allowed_tools" in options and ("builtin_tools" in options or "approved_tools" in options):
+        raise PortError("Use builtin_tools and approved_tools separately from allowed_tools")
     permissions.check_bypass(options)
     if "effort" in options:
         check_effort(provider, options["effort"])

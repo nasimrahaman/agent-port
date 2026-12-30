@@ -121,6 +121,8 @@ class Client:
         allow_endpoints=None,
         permission_mode=None,
         sandbox=None,
+        builtin_tools=None,
+        approved_tools=None,
         allowed_tools=None,
         disallowed_tools=None,
         tool_permission=None,
@@ -129,6 +131,8 @@ class Client:
         options = {
             "permission_mode": permission_mode,
             "sandbox": sandbox,
+            "builtin_tools": builtin_tools,
+            "approved_tools": approved_tools,
             "allowed_tools": allowed_tools,
             "disallowed_tools": disallowed_tools,
             "tool_permission": tool_permission,

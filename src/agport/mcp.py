@@ -372,7 +372,21 @@ def catalog(client, *, native=False, skill_names=(), skill_mode="mcp", mcp_names
                 "api_key_file": {**TEXT, "description": "Path to a private API key file."},
                 "permission_mode": PERMISSION_MODE,
                 "sandbox": BOOL,
-                "allowed_tools": {"type": "array", "items": TEXT},
+                "builtin_tools": {
+                    "type": "array",
+                    "items": TEXT,
+                    "description": "Select Claude built-ins without granting approvals. Empty disables all.",
+                },
+                "approved_tools": {
+                    "type": "array",
+                    "items": TEXT,
+                    "description": "Preapprove Claude built-ins or agy rules without changing the catalog.",
+                },
+                "allowed_tools": {
+                    "type": "array",
+                    "items": TEXT,
+                    "description": "Select and preapprove Claude built-ins, or preapprove agy rules.",
+                },
                 "disallowed_tools": {"type": "array", "items": TEXT},
                 "tool_permission": TEXT,
                 "mcp_config": {

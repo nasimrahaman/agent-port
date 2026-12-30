@@ -165,9 +165,11 @@ def claude_command(session, spec, server, hint, effort):
     approved.extend(
         f"mcp__{name}__{tool}" for name, tools in spec.approved_tools.items() for tool in tools
     )
-    if "allowed_tools" in session:
-        argv.extend(["--tools", ",".join(session["allowed_tools"])])
-        approved.extend(session["allowed_tools"])
+    # Legacy allowed_tools selected and preapproved the same built-ins.
+    selected = session.get("builtin_tools", session.get("allowed_tools"))
+    if selected is not None:
+        argv.extend(["--tools", ",".join(selected)])
+    approved.extend(session.get("approved_tools", session.get("allowed_tools", [])))
     if approved:
         argv.extend(["--allowedTools", *approved])
     if denied := session.get("disallowed_tools"):

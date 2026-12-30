@@ -540,13 +540,35 @@ effort after a one-turn override. With custom instructions, Codex `exec` and `pt
 short-lived local app server to read existing developer instructions
 before launching the provider.
 
-On Claude, `new` and `run` accept `--tools Read,Bash` or repeated
-`--allow-tool NAME` to select and preapprove built-ins. `--tools ""` selects
-none. Repeat `--deny-tool NAME` to exclude named built-ins. Python accepts
-`allowed_tools` and `disallowed_tools` lists. Claude children inherit the
-restrictions. MCP servers are a separate control. Tools such as Bash can
-still run arbitrary commands. Antigravity's allow and deny flags use its
-own permission rules. Codex rejects these flags.
+On `new` and `run`, select Claude built-ins separately from the tools you
+preapprove. For example, expose Read and Bash and preapprove only Read.
+
+```sh
+agp run claude --builtin-tools Read,Bash --approve-tool Read -p 'Inspect the project'
+```
+
+| CLI | Python and operator MCP | Effect |
+| --- | --- | --- |
+| `--builtin-tools Read,Bash` | `builtin_tools=["Read", "Bash"]` | Select Claude built-ins. An empty string or empty list disables them. |
+| `--approve-tool Read` | `approved_tools=["Read"]` | Request preapproval for a Claude built-in or an Antigravity rule. Repeat as needed. |
+| `--deny-tool Edit` | `disallowed_tools=["Edit"]` | Exclude a Claude built-in or add an Antigravity deny rule. |
+
+With an explicit selection, every Claude approval must be in that selection.
+Other tools remain subject to the provider's permission mode and settings.
+MCP servers have separate controls. Tools such as Bash can still run arbitrary
+commands. Same-provider children inherit tool restrictions.
+
+Existing `--tools` (Claude), `--allow-tool` and `allowed_tools` keep their
+behavior. They select and preapprove built-ins on Claude. Antigravity
+`--allow-tool` adds an approval rule and leaves the tool catalog intact.
+Use these options separately from `--builtin-tools` and `--approve-tool`.
+Codex rejects these built-in tool controls.
+
+Check `agp providers --json` for `session_options`, `allowed_tools_effect`
+and `workspace_policy`. The latter describes what AGP requests for
+`--permission-mode workspace`. Codex requests a workspace-write sandbox.
+Claude and Antigravity request automatic edit acceptance. Check
+`effective_permission_mode` and `permission_fallback` on each turn.
 
 ### Limit token use and cost
 

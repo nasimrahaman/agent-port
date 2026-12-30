@@ -59,6 +59,18 @@ def launch_arguments(p):
         metavar="NAMES",
         help="Claude comma-separated built-ins to enable and approve, empty for none",
     )
+    tools.add_argument(
+        "--builtin-tools",
+        metavar="NAMES",
+        help="select Claude built-ins without granting approvals, comma-separated or empty",
+    )
+    p.add_argument(
+        "--approve-tool",
+        dest="approved_tools",
+        action="append",
+        metavar="RULE",
+        help="preapprove a Claude built-in or agy rule without changing the catalog (repeatable)",
+    )
     p.add_argument(
         "--deny-tool",
         dest="disallowed_tools",
@@ -666,6 +678,9 @@ def launch_options(a):
         if a.provider != "claude":
             raise PortError("--tools is a Claude built-in allowlist")
         a.allowed_tools = a.tools.split(",") if a.tools else []
+    builtin_tools = None
+    if a.builtin_tools is not None:
+        builtin_tools = a.builtin_tools.split(",") if a.builtin_tools else []
     return {
         "cwd": a.cwd,
         "model": a.model,
@@ -688,6 +703,8 @@ def launch_options(a):
         "api_key_file": a.api_key_file,
         "permission_mode": a.permission_mode,
         "sandbox": a.sandbox,
+        "builtin_tools": builtin_tools,
+        "approved_tools": a.approved_tools,
         "allowed_tools": a.allowed_tools,
         "disallowed_tools": a.disallowed_tools,
         "tool_permission": a.tool_permission,
