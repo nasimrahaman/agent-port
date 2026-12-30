@@ -270,7 +270,13 @@ while True:
         "total_tokens": 17,
     }
     step("agent_response", n * 4 - 1, "ACTIVE", text_delta=answer[:2])
-    step("agent_response", n * 4 - 1, "DONE", text_delta=answer[2:], usage=usage)
+    step(
+        "agent_response",
+        n * 4 - 1,
+        "DONE",
+        text_delta=answer[2:],
+        usage=None if prompt == "no-step-usage" else usage,
+    )
     extra = {}
     if "--json-schema" in args:
         extra["structured_output"] = {"ok": True}

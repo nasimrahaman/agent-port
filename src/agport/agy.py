@@ -269,7 +269,11 @@ async def turn(worker, session, prompt, emit):
             status = data.get("status")
             if status in ("WAITING", "RUNNING"):
                 continue
-            if usage := delta(worker.totals, data, step_usage, session.get("native_id")):
+            # --continue can start fresh. Only a confirmed first turn has
+            # conversation totals that we can use without a previous baseline.
+            if session.get("continue_session") and context.count(data.get("num_turns")) == 1:
+                emit.accounting.resumed = False
+            if usage := delta(worker.totals, data, step_usage, emit.accounting.resumed):
                 emit("usage", json.dumps({**usage, "cumulative": worker.totals}))
             # stderr and stdout are separate pipes. The notice can be the
             # only evidence of a denial, even when the process exits zero.

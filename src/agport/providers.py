@@ -293,8 +293,6 @@ def codex_command(session, spec, server, effort, schema_path):
         argv.extend(["--output-schema", str(schema_path)])
     if session["native_id"]:
         argv.extend(["resume", session["native_id"]])
-    elif session.get("continue_session"):
-        argv.extend(["resume", "--last"])
     if backend == "exec":
         argv.append("-")
     return argv
@@ -859,14 +857,14 @@ def codex_stdio(session):
     if session["backend"] != "exec":
         return False
     # Exec reports conversation totals. Foreground resumes have no stored
-    # baseline, so a token cap needs the app-server's per-call usage.
+    # baseline, so use the app-server's per-call usage even without a cap.
     resuming = session.get("continue_session") or session.get("native_id")
-    if resuming and not session.get("id") and session.get("max_tokens"):
+    if resuming and not session.get("id"):
         return True
     if not session_skills.native(session):
         return False
-    # Remote exec rejects schemas and requires an explicit UUID for resume.
-    if session.get("output_schema") or session.get("continue_session"):
+    # Remote exec rejects schemas.
+    if session.get("output_schema"):
         return True
     # Only thread/start and thread/resume can capture and restore an implicit
     # (possibly null) default after an override.
