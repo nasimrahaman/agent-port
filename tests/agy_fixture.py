@@ -24,6 +24,8 @@ def option(flag):
 
 
 def emit(kind, **data):
+    if noise := os.getenv("AGP_FIXTURE_STDOUT_NOISE"):
+        print(noise)
     print(json.dumps({"event": kind, kind: data}), flush=True)
 
 

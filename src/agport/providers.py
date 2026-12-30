@@ -7,6 +7,7 @@ import shlex
 import signal
 import sys
 import tempfile
+from codecs import BOM_UTF8
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -338,14 +339,32 @@ async def collect_stderr(stream, tail, observe=None):
         del tail[:-2048]
 
 
+class ProviderEOF(PortError):
+    """The provider closed stdout while we were waiting for another event."""
+
+
 async def receive(proc):
+    """Read one JSON object, tolerating bounded diagnostic chatter between events."""
+    skipped_lines = skipped_bytes = 0
     while line := await proc.stdout.readline():
-        if line.strip():
+        try:
             data = json.loads(line)
-            if not isinstance(data, dict):
-                raise PortError("Expected a JSON object from provider")
-            return data
-    raise PortError("Provider exited without completing the turn")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # A damaged event could carry a tool call, failure or usage. Never
+            # skip it or try to extract a JSON substring from a log message.
+            if line.removeprefix(BOM_UTF8).lstrip().startswith(b"{"):
+                raise PortError("Malformed JSON object on provider stdout") from None
+            # Banners and warnings can contain credentials. Discard them here,
+            # before they reach the journal, the error message or the caller.
+            skipped_lines += 1
+            skipped_bytes += len(line)
+            if skipped_lines > 256 or skipped_bytes > 256 * 1024:
+                raise PortError("Too much non-JSON output on provider stdout") from None
+            continue
+        if not isinstance(data, dict):
+            raise PortError("Expected a JSON object from provider")
+        return data
+    raise ProviderEOF("Provider exited without completing the turn")
 
 
 async def write(proc, data):
@@ -372,7 +391,7 @@ async def claude_events(proc, channel, emit):
             # might never acknowledge it. Retire that process before reuse.
             try:
                 event = await asyncio.wait_for(receive(proc), deadline - loop.time())
-            except (asyncio.TimeoutError, PortError):
+            except (asyncio.TimeoutError, ProviderEOF):
                 channel.close()
                 yield held
                 return

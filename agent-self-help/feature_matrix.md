@@ -22,7 +22,7 @@ A bold backend is the default. **Busy send** describes a plain `send` while a pr
 | Echo | **exec** | In process | Reject | No | No | No | No | No |
 
 - All coding backends support resume, standing instructions, launch effort, extra directories, named MCP servers, skills and explicit queueing. Echo accepts runtime and child limits. Its in-process response makes a busy conflict rare.
-- `exec` and `protocol` expose structured events. `pty` supports interactive attachment during a running turn. All coding backends can report context when measurements exist. Missing readings are normal.
+- `exec` and `protocol` expose structured events and tolerate [stray diagnostics on stdout](providers.md#provider-stdout). `pty` supports interactive attachment during a running turn. All coding backends can report context when measurements exist. Missing readings are normal.
 - Reuse means eligible for reuse. Endpoints, effective launch settings, interruption or idle eviction can force a new process. A USD cap relaunches Claude even on `protocol`.
 - A valid effort override while busy, or an active compaction, routes plain `send` to the queue. For explicit guards and delivery states see [managed sessions](managed_sessions.md). Only Claude accepts compact instructions.
 - **Model** means AGP checks usage as model reports arrive. Claude estimates from assistant events and reconciles results. Codex exec can exceed a cap before completion. See [events and budgets](events_and_budgets.md).

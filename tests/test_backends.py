@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import concurrent.futures
 import json
@@ -8,12 +9,15 @@ import subprocess
 import sys
 import termios
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_port import PortTestCase, cli
 
 from agport import Client, PortError, Session, TurnError
+from agport.common import MAX_FRAME
 from agport.mcp import invoke
+from agport.providers import receive
 from agport.store import Store
 from agport.terminal import set_size
 
@@ -34,6 +38,21 @@ def eventually(fn, timeout=5):
 
 
 class Backends(PortTestCase):
+    def test_stdout_noise_limit_resets_for_each_event(self):
+        async def check():
+            stream = asyncio.StreamReader(limit=MAX_FRAME)
+            proc = SimpleNamespace(stdout=stream)
+            noise = b"\xff" + b"x" * 140000 + b"\n"
+            frame = b'{"ok":true}\n'
+            stream.feed_data((noise + frame) * 2 + noise * 2 + frame)
+            stream.feed_eof()
+            for _ in range(2):
+                self.assertEqual(await receive(proc), {"ok": True})
+            with self.assertRaisesRegex(PortError, "Too much non-JSON"):
+                await receive(proc)
+
+        asyncio.run(check())
+
     def assert_reaped(self, pid):
         self.assertIsInstance(pid, int)
         with self.assertRaises(ProcessLookupError):

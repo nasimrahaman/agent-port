@@ -247,6 +247,12 @@ For interactive workflows, choose `pty` and use the same `send`, `wait`,
 backend and current provider PID when resident. Treat the session ID as the
 stable handle.
 
+For `exec` and `protocol`, AGP discards stray diagnostic lines on provider
+stdout before they reach the event stream or journal. Before each JSON object,
+AGP allows up to 256 lines and 256 KiB of diagnostics, including blank lines.
+The turn fails if either limit is exceeded, a JSON object is malformed or
+the provider sends a different JSON type. Send wrapper diagnostics to stderr.
+
 ### Steer a running session or queue a follow-up
 
 For a **managed ID or name**, plain `send` starts work if idle. During a

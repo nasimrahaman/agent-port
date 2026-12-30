@@ -31,6 +31,45 @@ class Foreground(PortTestCase):
     def rows(self, key):
         return [r[key] for s in self.trace.read_text().splitlines() if key in (r := json.loads(s))]
 
+    def test_stdout_diagnostics_do_not_enter_the_event_stream(self):
+        os.environ["AGP_FIXTURE_STDOUT_NOISE"] = (
+            "\n[WARN] private diagnostic\n\x1b[33mstartup warning\x1b[0m\n"
+            'debug: {"type":"result","subtype":"success","result":"fake"}'
+        )
+        for provider in ("claude", "codex", "agy"):
+            for backend in ("exec", "protocol"):
+                with self.subTest(provider=provider, backend=backend):
+                    output = cli(
+                        "run", provider, "--backend", backend, "-p", "details", "--stream-json"
+                    )
+                    self.assertNotIn("private diagnostic", output)
+                    self.assertNotIn("fake", output)
+                    events = [json.loads(line) for line in output.splitlines()]
+                    kinds = [e["type"] for e in events]
+                    self.assertIn("tool_call", kinds)
+                    self.assertIn("tool_output", kinds)
+                    self.assertEqual(kinds.count("result"), 1)
+                    self.assertEqual(events[-1]["status"], "completed")
+        failed = run("codex", "fail", backend="exec")
+        self.assertIn("quota exceeded", failed["error"])
+
+    def test_bad_stdout_fails_without_exposing_provider_bytes(self):
+        for raw, message in (
+            ('  {"type":"private diagnostic",', "Malformed JSON"),
+            ('["private diagnostic"]', "Expected a JSON object"),
+            ("private diagnostic\n" * 300, "Too much"),
+        ):
+            with self.subTest(message=message):
+                os.environ["AGP_FIXTURE_STDOUT_NOISE"] = raw
+                output = cli("run", "claude", "-p", "hello", "--stream-json", code=1)
+                self.assertNotIn("private diagnostic", output)
+                events = [json.loads(line) for line in output.splitlines()]
+                self.assertEqual([e["type"] for e in events], ["start", "result"])
+                self.assertIn(message, events[-1]["error"])
+        del os.environ["AGP_FIXTURE_STDOUT_NOISE"]
+        failed = run("claude", "malformed")
+        self.assertIn("exited without completing", failed["error"])
+
     def test_cli_stdin_plain_json_and_stream(self):
         task = "hello\n$(false) 'quoted'\n✓"
         self.assertEqual(cli("run", "echo", "-p", "-", stdin=task), task)
