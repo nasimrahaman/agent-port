@@ -94,14 +94,12 @@ async def _prepare(
             raise PortError("Pass the native session ID returned by run")
         if continue_session:
             raise PortError("Choose either resume or continue_session")
-    if continue_session and provider not in ("claude", "agy"):
-        raise PortError("Use an explicit resume ID for this provider")
     if not persist_session:
         if not can_disable_history(provider, backend):
             raise PortError(f"{provider}/{backend} does not support disabling session persistence")
-        if provider == "codex" and resume:
+        if provider == "codex" and (resume or continue_session):
             raise PortError("Codex ephemeral turns require a new thread")
-    if provider == "echo" and (model or resume):
+    if provider == "echo" and (model or resume or continue_session):
         raise PortError("echo has no model or native session")
     options = {k: v for k, v in options.items() if v is not None}
     if MANAGED_ONLY.intersection(options):

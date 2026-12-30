@@ -21,7 +21,9 @@ agp close "$id"
 
 ## Foreground turns
 
-Operators can run `agp run PROVIDER -C DIR -p - --stream-json` with a prompt on stdin. Each call owns one exec or protocol worker, reads the current environment and releases it on completion, interruption or timeout. Choose `--json` for just the terminal object. Check `is_error` and save `native_id` for `--resume NATIVE_ID` with the same provider and workspace. Serialize writers. Claude and agy accept `--continue`. Claude exec and fresh Codex threads accept `--no-session-persistence`. Discard IDs from ephemeral runs.
+Operators can run `agp run PROVIDER -C DIR -p - --stream-json` with a prompt on stdin. Each call owns one exec or protocol worker, reads the current environment and releases it on completion, interruption or timeout. Choose `--json` for just the terminal object. Check `is_error` and save `native_id` for `--resume NATIVE_ID` with the same provider and workspace. Serialize writers.
+
+Codex, Claude and agy accept `--continue` (Python `continue_session=True`). Codex selects the most recently updated conversation for the exact working directory, including sessions started outside AGP, and starts fresh if none match. Prefer an explicit ID in shared directories. Claude exec and fresh Codex threads accept `--no-session-persistence`. Discard IDs from ephemeral runs.
 
 Use `agport.run(provider, prompt, env=overrides, on_event=consume)` or `await agport.arun(...)`. The synchronous callback receives progress and the terminal dict. Each call accepts a fresh model, credentials and limits. Use `--secret-env NAME` to redact additional secrets. Other providers' API keys require explicit `env` entries or `--pass-env NAME`. Native skills and named MCP servers work. Run creates no daemon, AGP journal or delegation tools. For managed children, tree budgets, PTY or detached work, use `new`.
 

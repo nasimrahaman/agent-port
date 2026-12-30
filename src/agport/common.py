@@ -108,6 +108,7 @@ def capabilities():
                     "foreground": backend != "pty",
                     "ephemeral": can_disable_history(provider, backend),
                     "resume": provider != "echo",
+                    "continue_session": backend != "pty" and provider in ADAPTERS,
                     "steer": can_steer(provider, backend),
                     "queue": provider in ADAPTERS,
                     "session_options": session_options(provider, backend),
