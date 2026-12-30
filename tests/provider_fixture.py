@@ -25,6 +25,8 @@ def trace(**event):
 
 
 def emit(**event):
+    if noise := os.getenv("AGP_FIXTURE_STDOUT_NOISE"):
+        print(noise)
     print(json.dumps(event), flush=True)
 
 
@@ -183,13 +185,16 @@ def claude():
                 emit(type="command_lifecycle", command_uuid=key, state="queued")
                 emit(type="user", isReplay=True, uuid="unrelated")
                 emit(**{**message, "parent_tool_use_id": "child", "isReplay": True})
-                if prompt in ("steer-late", "steer-budget"):
+                if prompt in ("steer-late", "steer-budget", "steer-broken"):
                     report = (
                         {"usage": {"input_tokens": 10, "output_tokens": 5}, "total_cost_usd": 0.04}
                         if prompt == "steer-budget"
                         else {}
                     )
                     emit(type="result", subtype="success", result="early", **report)
+                    if prompt == "steer-broken":
+                        print('{"type":', flush=True)
+                        return
                     emit(type="command_lifecycle", command_uuid=key, state="started")
                     emit(
                         type="system",

@@ -198,6 +198,7 @@ class SteeringTests(PortTestCase):
                     )
 
     def test_claude_continuation_after_early_result(self):
+        os.environ["AGP_FIXTURE_STDOUT_NOISE"] = "warning: private diagnostic"
         s = Session.create("claude", backend="protocol", cwd=self.project, prompt="steer-late")
         row = s.steer("updated")
         self.assertEqual(row["action"], "steered")
@@ -210,6 +211,15 @@ class SteeringTests(PortTestCase):
         s.send("fresh")
         self.assertEqual(s.wait(timeout=5), "resumed:fresh")
         self.assertEqual(s.info()["pid"], pid)
+        self.assertNotIn("private diagnostic", json.dumps(list(s.events(detail="full"))))
+
+    def test_corrupt_claude_continuation_cannot_commit_early_success(self):
+        s = Session.create("claude", backend="protocol", cwd=self.project, prompt="steer-broken")
+        s.steer("updated")
+        row = self.client.wait(s.id, 1, 5)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("Malformed JSON", row["error"])
+        self.assertIsNone(s.info()["pid"])
 
     def test_rejection_and_unconfirmed_delivery(self):
         s = Session.create("codex", cwd=self.project, prompt="steer-reject")

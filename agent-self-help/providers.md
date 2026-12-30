@@ -11,6 +11,10 @@ If the wrong command ran, start in [`providers.launch`](../src/agport/providers.
 3. The backend emits events to a fresh [turn journal](events_and_budgets.md) and returns answer text. `Port.record` checks native identity. `Port.run_turn` checks usage, answer length, redaction and schema. Clear any per-turn callbacks before reusing a protocol stream.
 4. A changed endpoint or launch-time effort can force a restart. Unconfirmed steering, failed runs, a Claude USD cap or a dead process prevent retention. `Worker.close` cleans up temporary files, stderr tasks and both process groups when a private server is present. Exercise cancellation during startup and cleanup.
 
+## Provider stdout
+
+[`receive`](../src/agport/providers.py) reads one JSON object per line for all three providers on stdio. It discards up to 256 lines and 256 KiB of diagnostics before each object. Never log the skipped bytes or parse JSON embedded in a warning. A line starting with `{` after a UTF-8 BOM or whitespace must parse. Malformed objects and JSON values of other types fail the turn. In `claude_events` only a timeout or `ProviderEOF` can release a held success while waiting for a steering acknowledgment. Exercise both cases with [test_foreground.py](../tests/test_foreground.py) and [test_steering.py](../tests/test_steering.py).
+
 ## Follow one provider
 
 | Provider | Find the launch | Find the answer |
