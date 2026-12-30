@@ -33,7 +33,13 @@ To make the bundled skill available across projects, run
 [`agp skill install`](#give-an-agent-the-operating-guide) once from the
 Python environment you plan to keep.
 
-### Upgrading to 0.4.3
+### Upgrading to 0.4.4
+
+Version 0.4.4 adds `agp run codex --continue` and Python `continue_session=True`
+on both `exec` and `protocol`. Codex resumes the latest conversation in the
+working directory or starts a new one if none match. Foreground Codex runs
+with `--continue` or `--resume` now check `--max-tokens` against the current
+turn's usage.
 
 Version 0.4.3 lets `agp run` and managed sessions tolerate stray warnings
 on provider stdout with `exec` and `protocol`. Malformed JSON objects still
