@@ -21,6 +21,7 @@ For a missing tool invocation, compare `agp logs ID --detail full --json` with t
 | `max_session_tokens`, `max_session_cost_usd` | Session and descendants across turns | Charge the turn once and check every containing capped subtree, including work by closed children. |
 | `max_runtime` | Wall clock for one turn | `Port.drive` cancels the task on expiry. `wait --timeout` only limits the caller's wait. |
 
+- For foreground `--continue`, assume prior history until the provider confirms a fresh conversation. Antigravity can use the full result when `num_turns` is one. On a resumed turn it sums the observed steps. Keep the streamed turn usage and terminal result in sync. [Foreground tests](../tests/test_foreground.py) exercise the exact cap and missing counters.
 - [`Meter.available`](../src/agport/budgets.py) checks prior totals and the tightest remaining allowance. A queued prompt reserves no spend. Recheck on dispatch. USD limits require Claude. PTYs lack enforceable usage reporting.
 - `Meter.observe` replaces the turn's last estimate via `Store.charge`. Claude separates cache tokens from ordinary input. Codex already includes them. Keep decimal USD precision in storage and comparisons. Provider reports can lag behind usage and permit overshoot.
 - Exceeding a cap fails the turn with `budget_exceeded`. `Port.stop_over_budget` also cancels active participants under the breached shared cap. Reaching the exact shared cap blocks the next dispatch.

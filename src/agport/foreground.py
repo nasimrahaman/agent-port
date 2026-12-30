@@ -162,7 +162,6 @@ class RunStream:
                 self.permission["effective_permission_mode"] = "unknown"
         self.meter = budgets.Meter(None, session, 1) if budgets.enabled(session) else None
         self.accounting = Accounting(session, {}, self.detail, self.meter)
-        self.accounting.resumed |= session["continue_session"]
         self.events = ProviderEvents(self.detail, self.accounting, endpoint.secrets)
         self.publish("start", provider=self.provider, backend=session["backend"])
 
@@ -239,6 +238,11 @@ class RunStream:
         self.events.finish()
         usage = self.usage or self.accounting.finish()
         self.usage = {k: v for k, v in usage.items() if k != "cumulative"}
+        if (
+            self.provider in ("claude", "codex")
+            and {"input_tokens", "output_tokens"} <= usage.keys()
+        ):
+            self.usage.setdefault("total_tokens", budgets.token_count(self.provider, usage))
         if self.usage:
             self.detail("usage", {"scope": "turn", **self.usage})
 

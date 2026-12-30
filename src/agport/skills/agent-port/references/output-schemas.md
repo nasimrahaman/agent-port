@@ -12,7 +12,7 @@ Use `--json` after the CLI subcommand. Read stdout as one JSON value except for 
 
 AGP discards short bursts of plain-text provider diagnostics. A malformed JSON object or excessive non-JSON output fails the turn. If you wrap a provider CLI, send diagnostics to stderr.
 
-The terminal object has `type="result"`, `provider`, `native_id` when known, `status` (`completed`, `failed` or `interrupted`), `is_error`, `exit_code`, `result` (answer or diagnostic), `error` and `usage`. Schema-constrained successes include `structured_output`. Resumed usage may be `partial`. Exit 124 here means the worker was interrupted. Only a managed wait timeout leaves a turn running.
+The terminal object has `type="result"`, `provider`, `native_id` when known, `status` (`completed`, `failed` or `interrupted`), `is_error`, `exit_code`, `result` (answer or diagnostic), `error` and `usage`. Schema-constrained successes include `structured_output`. Read `usage.total_tokens` for this turn. Resumed usage may be `partial` and missing counts are unknown. Exit 124 here means the worker was interrupted. Only a managed wait timeout leaves a turn running.
 
 ## Managed records
 

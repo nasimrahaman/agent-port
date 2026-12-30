@@ -49,7 +49,7 @@ class Accounting:
     def __init__(self, session, baseline, write, meter=None):
         self.provider = session["provider"]
         self.model = session.get("model")
-        self.resumed = bool(session.get("native_id"))
+        self.resumed = bool(session.get("native_id") or session.get("continue_session"))
         self.baseline = baseline
         self.write = write
         self.cumulative = {}

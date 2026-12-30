@@ -153,8 +153,10 @@ print(followup["result"])
   payloads from `data` and match `call_id`. The last event has `type="result"`,
   `status`, `is_error`, `result` (text), `error`, `exit_code`, `native_id` and
   `usage`. Check status even on JSON output. `--output-schema FILE` adds the
-  validated object under `structured_output` on success. A resumed turn's
-  usage can be partial when only cumulative counters are available.
+  validated object under `structured_output` on success. `usage.total_tokens`
+  counts this turn when the provider supplies enough data. A resumed turn can
+  have `partial=true` when AGP can count only observed model calls. Missing
+  counts are unknown. A token cap requires a reading.
 - Run `agp run PROVIDER --resume NATIVE_ID -p "follow up"` with the same
   account and workspace. Only resume a conversation you own with no other
   writer. Prefer an explicit ID when several conversations share a directory.
@@ -163,6 +165,8 @@ print(followup["result"])
   uses the most recently updated conversation in that directory, including
   conversations started outside AGP. Codex starts a new thread if none match.
   Use the same Codex home across calls so the history is available.
+  For `--continue` and `--resume`, Codex `exec` runs a one-shot app-server
+  to obtain per-call usage. The worker exits after the turn.
 - `--no-session-persistence` (alias `--ephemeral`, Python `persist_session=False`)
   works on Claude exec and new Codex threads. Discard IDs from ephemeral runs.
   Antigravity rejects this option. Providers can maintain other files or logs.

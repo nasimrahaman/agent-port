@@ -102,6 +102,7 @@ class Foreground(PortTestCase):
                     self.assertEqual(first, events[-1])
                     self.assertTrue(first["native_id"])
                     self.assertGreater(first["usage"]["input_tokens"], 0)
+                    self.assertGreater(first["usage"]["total_tokens"], 0)
                     kinds = [e["kind"] for e in events]
                     self.assertEqual(kinds[0], "start")
                     self.assertEqual(kinds[-1], "result")
@@ -235,6 +236,40 @@ class Foreground(PortTestCase):
         self.assertIn("Claude", cli("run", "agy", "--tools", "Read", "-p", "x", "--json", code=1))
         self.assertFalse(self.home.exists())
 
+    def test_agy_continue_charges_only_the_current_turn(self):
+        first = run("agy", "one")
+        self.assertEqual(first["usage"]["total_tokens"], 17)
+        for backend in ("exec", "protocol"):
+            with self.subTest(backend=backend):
+                args = ("run", "agy", "--backend", backend, "--continue", "-p", "again")
+                output = cli(*args, "--max-tokens", "17", "--stream-json")
+                events = [json.loads(line) for line in output.splitlines()]
+                result = events[-1]
+                self.assertEqual(result["native_id"], first["native_id"])
+                self.assertEqual(result["usage"]["total_tokens"], 17)
+                self.assertEqual(result["usage"]["num_turns"], 1)
+                self.assertNotIn("cumulative", result["usage"])
+                [turn] = [
+                    e["data"]
+                    for e in events
+                    if e["kind"] == "usage" and e["data"]["scope"] == "turn"
+                ]
+                self.assertEqual(turn["total_tokens"], 17)
+                explicit = run("agy", "again", backend=backend, resume=first["native_id"])
+                self.assertEqual(result["usage"], explicit["usage"])
+                over = run("agy", "again", backend=backend, continue_session=True, max_tokens=16)
+                self.assertIn("budget_exceeded", over["error"])
+                self.assertEqual(over["usage"]["total_tokens"], 17)
+
+    def test_agy_continue_needs_per_step_counts_only_after_first_turn(self):
+        opts = {"continue_session": True, "max_tokens": 17}
+        first = run("agy", "no-step-usage", **opts)
+        self.assertFalse(first["is_error"], first)
+        self.assertEqual(first["usage"]["total_tokens"], 17)
+        second = run("agy", "no-step-usage", **opts)
+        self.assertIn("budget_unavailable", second["error"])
+        self.assertNotIn("total_tokens", second["usage"])
+
     def test_codex_continue(self):
         args = ("run", "codex", "-C", str(self.project), "--continue", "-p", "-", "--json")
         for backend in ("exec", "protocol"):
@@ -242,8 +277,10 @@ class Foreground(PortTestCase):
                 result = json.loads(cli(*args, "--backend", backend, stdin="follow up"))
                 self.assertEqual(result["result"], "resumed:follow up", result)
                 self.assertEqual(result["native_id"], "codex-thread")
-        self.assertEqual(self.rows("argv")[0][-3:], ["resume", "--last", "-"])
-        [query] = self.rows("list_threads")
+        queries = self.rows("list_threads")
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(queries[0], queries[1])
+        query = queries[0]
         self.assertEqual(query["cwd"], str(self.project.resolve()))
         self.assertEqual(query["limit"], 1)
         self.assertEqual(query["sortKey"], "updated_at")
@@ -251,9 +288,9 @@ class Foreground(PortTestCase):
         self.assertCountEqual(query["sourceKinds"], ["cli", "vscode", "exec", "appServer"])
         self.assertTrue(query["currentAccountOnly"])
         self.assertFalse(query["archived"])
-        [start] = self.rows("start")
-        self.assertEqual(start["method"], "thread/resume")
-        self.assertEqual(start["params"]["threadId"], "codex-thread")
+        for start in self.rows("start"):
+            self.assertEqual(start["method"], "thread/resume")
+            self.assertEqual(start["params"]["threadId"], "codex-thread")
         self.assertFalse(self.home.exists())
 
     def test_codex_continue_with_native_skills(self):
@@ -272,6 +309,16 @@ class Foreground(PortTestCase):
         self.assertEqual(self.rows("roots"), [[str(skill.resolve())]])
         self.assertEqual(len(self.rows("list_threads")), 1)
         self.assertEqual(self.rows("start")[0]["method"], "thread/resume")
+
+    def test_codex_exec_resume_usage_without_token_limit(self):
+        for options in ({"continue_session": True}, {"resume": "codex-thread"}):
+            with self.subTest(options=options):
+                result = run("codex", "details", backend="exec", **options)
+                self.assertFalse(result["is_error"], result)
+                self.assertEqual(result["usage"]["total_tokens"], 36)
+                self.assertEqual(result["usage"]["input_tokens"], 30)
+                self.assertEqual(result["usage"]["output_tokens"], 6)
+                self.assertTrue(result["usage"]["partial"])
 
     def test_codex_exec_resume_token_limit_uses_only_this_turn(self):
         for options in ({"continue_session": True}, {"resume": "codex-thread"}):
