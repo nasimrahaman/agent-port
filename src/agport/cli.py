@@ -145,7 +145,7 @@ def parser():
         "--continue",
         dest="continue_session",
         action="store_true",
-        help="continue latest conversation (Claude, agy)",
+        help="continue the latest conversation (Codex, Claude, agy)",
     )
     run.add_argument(
         "--no-session-persistence",

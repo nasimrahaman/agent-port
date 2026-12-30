@@ -545,6 +545,16 @@ def codex():
         if "mcp_servers.agp" not in str(args) and os.getenv("AGP_FIXTURE_NO_AGP_TOOLS") != "1":
             return
         start = read()
+    if start["method"] == "thread/list":
+        trace(list_threads=start["params"])
+        row = {"id": native, "cwd": os.getcwd(), "source": "exec", "ephemeral": False}
+        reply = {"result": {"data": [row], "nextCursor": None}}
+        if override := os.environ.get("AGP_FIXTURE_CODEX_LIST"):
+            reply = json.loads(override)
+        emit(id=start["id"], **reply)
+        if not (line := sys.stdin.readline()):
+            return
+        start = json.loads(line)
     trace(start=start)
     policy = start["params"].get("approvalPolicy")
     reviewer = start["params"].get("approvalsReviewer")
@@ -564,7 +574,7 @@ def codex():
     emit(
         id=start["id"],
         result={
-            "thread": {"id": native},
+            "thread": {"id": os.getenv("AGP_FIXTURE_RETURNED_ID", native)},
             "model": "fixture",
             "approvalPolicy": policy,
             "approvalsReviewer": os.environ.get("AGP_FIXTURE_REVIEWER", reviewer),
@@ -823,7 +833,8 @@ if __name__ == "__main__":
                 )
         assert "mcp_servers.agp" in str(server_args) and "agport.mcp" in str(server_args)
     if resume in args:
-        assert args[args.index(resume) + 1] == native
+        target = args[args.index(resume) + 1]
+        assert target == native or (provider == "codex" and "exec" in args and target == "--last")
     if sys.stdin.isatty():
         terminal()
     elif provider == "claude":

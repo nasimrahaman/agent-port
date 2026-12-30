@@ -100,6 +100,11 @@ class Backends(PortTestCase):
         self.assertEqual(matrix["claude"]["default"], "exec")
         self.assertEqual(list(matrix["echo"]["backends"]), ["exec"])
         self.assertTrue(matrix["claude"]["backends"]["pty"]["interactive"])
+        for provider, info in matrix.items():
+            for backend, capabilities in info["backends"].items():
+                self.assertEqual(
+                    capabilities["continue_session"], provider != "echo" and backend != "pty"
+                )
         for provider, backend in MODES:
             with self.subTest(provider=provider, backend=backend):
                 row = json.loads(cli("new", provider, "--backend", backend, "--json"))

@@ -29,12 +29,12 @@ A bold backend is the default. **Busy send** describes a plain `send` while a pr
 
 ## Foreground runs
 
-All three coding providers support [one foreground turn](architecture.md#foreground-execution) on `exec` or `protocol`. `capabilities()` reports `foreground` and `ephemeral` per backend. Native skills, named MCP servers, schema and per-turn budgets follow the managed matrix. There is no PTY, worktree setup, child supervision or shared budget. Echo runs offline, with no native ID.
+All three coding providers support [one foreground turn](architecture.md#foreground-execution) on `exec` or `protocol`. `capabilities()` reports `foreground`, `continue_session` and `ephemeral` per backend. Native skills, named MCP servers, schema and per-turn budgets follow the managed matrix. There is no PTY, worktree setup, child supervision or shared budget. Echo runs offline, with no native ID.
 
 | History control | Codex | Claude | Antigravity |
 | --- | --- | --- | --- |
 | `--resume NATIVE_ID` | Both | Both | Both |
-| `--continue` | Use explicit ID | Both | Both |
+| `--continue` | Both | Both | Both |
 | `--ephemeral` | New threads only | Exec only | Reject |
 
 ## Provider-specific controls

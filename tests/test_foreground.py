@@ -235,6 +235,89 @@ class Foreground(PortTestCase):
         self.assertIn("Claude", cli("run", "agy", "--tools", "Read", "-p", "x", "--json", code=1))
         self.assertFalse(self.home.exists())
 
+    def test_codex_continue(self):
+        args = ("run", "codex", "-C", str(self.project), "--continue", "-p", "-", "--json")
+        for backend in ("exec", "protocol"):
+            with self.subTest(backend=backend):
+                result = json.loads(cli(*args, "--backend", backend, stdin="follow up"))
+                self.assertEqual(result["result"], "resumed:follow up", result)
+                self.assertEqual(result["native_id"], "codex-thread")
+        self.assertEqual(self.rows("argv")[0][-3:], ["resume", "--last", "-"])
+        [query] = self.rows("list_threads")
+        self.assertEqual(query["cwd"], str(self.project.resolve()))
+        self.assertEqual(query["limit"], 1)
+        self.assertEqual(query["sortKey"], "updated_at")
+        self.assertEqual(query["sortDirection"], "desc")
+        self.assertCountEqual(query["sourceKinds"], ["cli", "vscode", "exec", "appServer"])
+        self.assertTrue(query["currentAccountOnly"])
+        self.assertFalse(query["archived"])
+        [start] = self.rows("start")
+        self.assertEqual(start["method"], "thread/resume")
+        self.assertEqual(start["params"]["threadId"], "codex-thread")
+        self.assertFalse(self.home.exists())
+
+    def test_codex_continue_with_native_skills(self):
+        skill = self.root / "example"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("---\nname: example\ndescription: Check files\n---\n")
+        result = run(
+            "codex",
+            "follow up",
+            backend="exec",
+            skills=[skill],
+            effort="low",
+            continue_session=True,
+        )
+        self.assertEqual(result["result"], "resumed:follow up", result)
+        self.assertEqual(self.rows("roots"), [[str(skill.resolve())]])
+        self.assertEqual(len(self.rows("list_threads")), 1)
+        self.assertEqual(self.rows("start")[0]["method"], "thread/resume")
+
+    def test_codex_exec_resume_token_limit_uses_only_this_turn(self):
+        for options in ({"continue_session": True}, {"resume": "codex-thread"}):
+            with self.subTest(options=options):
+                result = run("codex", "details", backend="exec", max_tokens=40, **options)
+                self.assertFalse(result["is_error"], result)
+                self.assertEqual(result["usage"]["total_tokens"], 36)
+                over = run("codex", "details", backend="exec", max_tokens=35, **options)
+                self.assertIn("budget_exceeded", over["error"])
+
+    def test_codex_continue_empty_history_and_explicit_resume(self):
+        os.environ["AGP_FIXTURE_CODEX_LIST"] = json.dumps({"result": {"data": []}})
+        first = run("codex", "details", continue_session=True)
+        self.assertFalse(first["is_error"], first)
+        self.assertFalse(first["usage"].get("partial"))
+        second = run("codex", "follow up", resume=first["native_id"])
+        self.assertEqual(second["result"], "resumed:follow up", second)
+        self.assertEqual(len(self.rows("list_threads")), 1)
+        self.assertEqual(
+            [r["method"] for r in self.rows("start")], ["thread/start", "thread/resume"]
+        )
+
+    def test_codex_continue_does_not_send_on_lookup_or_resume_failure(self):
+        row = {"id": "codex-thread", "cwd": str(self.project.resolve()), "source": "cli"}
+        for reply in (
+            {"error": {"message": "history unavailable"}},
+            {"result": {}},
+            {"result": {"data": [], "nextCursor": "more"}},
+            {"result": {"data": [{**row, "id": ""}]}},
+            {"result": {"data": [{**row, "cwd": str(self.root)}]}},
+            {"result": {"data": [{**row, "source": {"subAgent": "review"}}]}},
+            {"result": {"data": [{**row, "ephemeral": True}]}},
+        ):
+            with (
+                self.subTest(reply=reply),
+                patch.dict(os.environ, AGP_FIXTURE_CODEX_LIST=json.dumps(reply)),
+            ):
+                failed = run("codex", "secret", cwd=self.project, continue_session=True)
+                self.assertTrue(failed["is_error"], failed)
+        self.assertEqual(self.rows("start"), [])
+        with patch.dict(os.environ, AGP_FIXTURE_RETURNED_ID="different"):
+            failed = run("codex", "secret", cwd=self.project, continue_session=True)
+            self.assertIn("different thread ID", failed["error"])
+        self.assertEqual([r["method"] for r in self.rows("start")], ["thread/resume"])
+        self.assertEqual(self.rows("turn"), [])
+
     def test_foreground_config_skills_and_named_mcp_without_agp(self):
         skill = self.root / "example"
         skill.mkdir()
@@ -271,6 +354,9 @@ class Foreground(PortTestCase):
             ("codex", {"allowed_tools": ["Bash"]}),
             ("agy", {"persist_session": False}),
             ("codex", {"persist_session": False, "resume": "codex-thread"}),
+            ("codex", {"persist_session": False, "continue_session": True}),
+            ("codex", {"resume": "codex-thread", "continue_session": True}),
+            ("echo", {"continue_session": True}),
             ("claude", {"backend": "protocol", "persist_session": False}),
             ("claude", {"resume": "--help"}),
             ("claude", {"resume": "abc", "continue_session": True}),

@@ -25,6 +25,10 @@ If the wrong command ran, start in [`providers.launch`](../src/agport/providers.
 
 **Codex.** Protocol initializes app-server over stdio, starts or resumes a thread and sends `turn/start`. Notifications can arrive before the acknowledgment. Preserve the early-event buffer and check the target IDs on steering and completion. Compaction uses `thread/compact/start`. Exec can also select a one-shot stdio server for compaction or certain combinations of native skills, schema and implicit effort. Check `codex_stdio` before assuming the process ran `codex exec`. On resume, an implicit effort default may require a fresh process after an override.
 
+For foreground `--continue`, exec uses `codex exec resume --last`. With native skills it uses a one-shot stdio server because remote exec requires a thread UUID. On app-server, `Codex.latest_thread` requests the most recently updated top-level thread in the exact working directory. Keep `exec` in the source filter so switching backends preserves history. Only an empty lookup starts a fresh thread. Lookup failures and mismatched resume IDs stop before `turn/start`. See [test_foreground.py](../tests/test_foreground.py).
+
+Foreground Codex exec also uses the one-shot server when `--max-tokens` accompanies `--continue` or `--resume`. The app-server reports per-call usage. Foreground runs have no saved baseline to subtract from cumulative exec counters.
+
 **Claude.** A protocol turn can receive a result before a correction has been processed. Follow [`Steering.claude_event` and `claude_input`](../src/agport/steering.py) alongside `claude_events`. A provider continuation can still belong to one AGP turn. Claude and Antigravity take effort at launch, so check both entering and leaving an override.
 
 **Antigravity.** Exec takes the prompt as an argument. Protocol uses a persistent JSON stream. On resume, restore the previous usage totals before processing a cumulative reading. For truncated or oversized prompts, inspect [`check_prompt`](../src/agport/daemon.py). Both Antigravity exec and PTYs enforce a byte limit below 128 KiB in addition to general prompt checks.

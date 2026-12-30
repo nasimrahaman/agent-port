@@ -293,6 +293,8 @@ def codex_command(session, spec, server, effort, schema_path):
         argv.extend(["--output-schema", str(schema_path)])
     if session["native_id"]:
         argv.extend(["resume", session["native_id"]])
+    elif session.get("continue_session"):
+        argv.extend(["resume", "--last"])
     if backend == "exec":
         argv.append("-")
     return argv
@@ -618,6 +620,38 @@ class Codex:
         result = await self.request("config/read", {"cwd": session["cwd"]})
         return result["config"]
 
+    async def latest_thread(self, cwd):
+        # thread/resume needs an ID. The default thread/list sources omit exec.
+        sources = ["cli", "vscode", "exec", "appServer"]
+        result = await self.request(
+            "thread/list",
+            {
+                "cwd": cwd,
+                "sourceKinds": sources,
+                "currentAccountOnly": True,
+                "archived": False,
+                "sortKey": "updated_at",
+                "sortDirection": "desc",
+                "limit": 1,
+            },
+        )
+        rows = result.get("data") if isinstance(result, dict) else None
+        if rows == [] and not result.get("nextCursor"):
+            return None
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+            raise PortError("Invalid Codex thread/list response")
+        thread = rows[0]
+        native_id = thread.get("id")
+        if (
+            thread.get("cwd") != cwd
+            or thread.get("source") not in sources
+            or thread.get("ephemeral")
+            or not isinstance(native_id, str)
+            or not native_id.strip()
+        ):
+            raise PortError("Codex returned an ineligible thread for --continue")
+        return native_id
+
     async def start(self, session):
         await self.initialize(session)
         params = {"cwd": session["cwd"]}
@@ -645,14 +679,20 @@ class Codex:
             config["sandbox_workspace_write"] = {"writable_roots": list(dict.fromkeys(roots))}
         if config:
             params["config"] = config
-        if session["native_id"]:
-            params["threadId"] = session["native_id"]
+        native_id = session["native_id"]
+        if session.get("continue_session"):
+            native_id = await self.latest_thread(session["cwd"])
+            self.emit.accounting.resumed = native_id is not None
+        if native_id:
+            params["threadId"] = native_id
             reply = await self.request("thread/resume", params)
         else:
             if session.get("ephemeral"):
                 params["ephemeral"] = True
             reply = await self.request("thread/start", params)
         thread = reply["thread"]["id"]
+        if native_id and thread != native_id:
+            raise PortError("Codex returned a different thread ID on resume")
         self.emit("native", thread)
         evidence = permissions.codex(
             reply.get("approvalPolicy"), reply.get("approvalsReviewer"), reply.get("sandbox"), mode
@@ -811,17 +851,26 @@ def append_instructions(config, text):
 
 
 def codex_stdio(session):
-    """Use a one-shot stdio server for operations remote exec cannot express."""
+    """Use a one-shot stdio server for operations exec cannot express."""
     if session["provider"] != "codex":
         return False
     if session["backend"] == "protocol" or session.get("operation") == "compact":
         return True
-    if not session_skills.native(session) or session["backend"] != "exec":
+    if session["backend"] != "exec":
         return False
-    # Remote exec rejects schemas. Only thread/start and thread/resume can
-    # capture and restore an implicit (possibly null) default after an override.
-    implicit = not session.get("effort") and ("turn_effort" in session or "effort" in session)
-    return bool(session.get("output_schema")) or implicit
+    # Exec reports conversation totals. Foreground resumes have no stored
+    # baseline, so a token cap needs the app-server's per-call usage.
+    resuming = session.get("continue_session") or session.get("native_id")
+    if resuming and not session.get("id") and session.get("max_tokens"):
+        return True
+    if not session_skills.native(session):
+        return False
+    # Remote exec rejects schemas and requires an explicit UUID for resume.
+    if session.get("output_schema") or session.get("continue_session"):
+        return True
+    # Only thread/start and thread/resume can capture and restore an implicit
+    # (possibly null) default after an override.
+    return not session.get("effort") and ("turn_effort" in session or "effort" in session)
 
 
 async def codex_cli_settings(session, endpoint):

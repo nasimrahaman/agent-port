@@ -151,8 +151,13 @@ print(followup["result"])
   usage can be partial when only cumulative counters are available.
 - Run `agp run PROVIDER --resume NATIVE_ID -p "follow up"` with the same
   account and workspace. Only resume a conversation you own with no other
-  writer. Claude and agy also accept `--continue` for the latest conversation.
-  `--no-session-persistence` (alias `--ephemeral`, Python `persist_session=False`)
+  writer. Prefer an explicit ID when several conversations share a directory.
+- Codex, Claude and agy accept `--continue` (Python `continue_session=True`).
+  For example, `agp run codex -C ./project --continue -p "What remains?"`
+  uses the most recently updated conversation in that directory, including
+  conversations started outside AGP. Codex starts a new thread if none match.
+  Use the same Codex home across calls so the history is available.
+- `--no-session-persistence` (alias `--ephemeral`, Python `persist_session=False`)
   works on Claude exec and new Codex threads. Discard IDs from ephemeral runs.
   Antigravity rejects this option. Providers can maintain other files or logs.
 - Each run re-reads the environment and endpoint configuration. Python `env`
