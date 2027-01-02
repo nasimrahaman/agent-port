@@ -29,6 +29,7 @@ class Launch:
     env: dict[str, str]
     workspace: tempfile.TemporaryDirectory | None = None
     codex_server: list[str] | None = None
+    codex_skill_roots: list[str] = field(default_factory=list)
     servers: dict = field(default_factory=dict)
     approved: list[str] = field(default_factory=list)
     approved_tools: dict[str, list[str]] = field(default_factory=dict)
@@ -200,17 +201,24 @@ def claude_command(session, spec, server, hint, effort):
 
 def codex_command(session, spec, server, effort, schema_path):
     backend = session["backend"]
-    if session_skills.native(session):
-        for skill in session["skills"]:
-            session_skills.check_name(skill, skill["path"])
+    skills = session["skills"] if session_skills.native(session) else []
+    plain = [skill for skill in skills if session_skills.needs_header(skill)]
     instructions = session.get("instructions")
     directories = session.get("add_dirs", [])
-    remote = backend == "pty" or (session_skills.native(session) and backend == "exec")
+    remote = backend == "pty" or (bool(skills) and backend == "exec")
     mode = session.get("permission_mode")
     if not spec.workspace and (
-        remote or any(s.get("env") or s.get("headers") for s in spec.servers.values())
+        remote or plain or any(s.get("env") or s.get("headers") for s in spec.servers.values())
     ):
         spec.workspace = tempfile.TemporaryDirectory(prefix="agp-codex-")
+    # Keep authored skills live at their original roots. Only plain Markdown
+    # needs a private copy, and its temporary path must never enter the journal.
+    staged = {}
+    if plain:
+        destination = Path(spec.workspace.name) / "skills"
+        session_skills.stage(plain, destination)
+        staged = {s["name"]: str(destination / s["name"]) for s in plain}
+    spec.codex_skill_roots = [staged.get(s["name"], s["path"]) for s in skills]
     overrides = []
     servers = {"agp": server, **spec.servers} if server else spec.servers
     for name, entry in servers.items():
@@ -545,9 +553,10 @@ async def codex_exec(proc, prompt, emit, permission_mode):
 class Codex:
     """Small sequential app-server client. Server requests can interleave with responses."""
 
-    def __init__(self, proc, socket=None):
+    def __init__(self, proc, socket=None, *, skill_roots=()):
         self.proc = proc
         self.socket = socket
+        self.skill_roots = skill_roots
         self.thread = None
         self.serial = 0
         self.early = deque()
@@ -594,7 +603,7 @@ class Codex:
                 raise PortError(msg["error"]["message"])
             return msg["result"]
 
-    async def initialize(self, session=None):
+    async def initialize(self):
         await self.request(
             "initialize",
             {
@@ -602,12 +611,9 @@ class Codex:
             },
         )
         await self.send({"method": "initialized"})
-        if session and session_skills.native(session):
+        if self.skill_roots:
             try:
-                await self.request(
-                    "skills/extraRoots/set",
-                    {"extraRoots": [s["path"] for s in session["skills"]]},
-                )
+                await self.request("skills/extraRoots/set", {"extraRoots": self.skill_roots})
             except PortError as exc:
                 raise PortError(
                     f"Codex could not register native skills: {exc}. "
@@ -653,7 +659,7 @@ class Codex:
         return native_id
 
     async def start(self, session):
-        await self.initialize(session)
+        await self.initialize()
         params = {"cwd": session["cwd"]}
         mode = session.get("permission_mode")
         if mode in permissions.CODEX_SANDBOX:
@@ -952,7 +958,7 @@ class Worker:
             return self.proc.pid
         return None
 
-    async def start_codex_server(self, spec, session):
+    async def start_codex_server(self, spec):
         """Set process-local discovery roots before exec or the TUI starts a thread."""
         from websockets.asyncio.client import unix_connect
         from websockets.exceptions import WebSocketException
@@ -978,9 +984,9 @@ class Worker:
             await asyncio.sleep(0.02)
         try:
             async with unix_connect(str(path), uri="ws://localhost", close_timeout=1) as socket:
-                client = Codex(self.codex_server, socket)
+                client = Codex(self.codex_server, socket, skill_roots=spec.codex_skill_roots)
                 client.emit = lambda *_: None
-                await client.initialize(session)
+                await client.initialize()
         except (OSError, WebSocketException) as exc:
             raise PortError(f"Cannot configure the private Codex app server: {exc}") from exc
 
@@ -1016,7 +1022,7 @@ class Worker:
             self.terminal = Terminal()
         if spec.codex_server:
             try:
-                await asyncio.wait_for(self.start_codex_server(spec, session), 15)
+                await asyncio.wait_for(self.start_codex_server(spec), 15)
             except asyncio.TimeoutError:
                 raise PortError("Timed out configuring the private Codex app server") from None
         if self.terminal:
@@ -1039,7 +1045,7 @@ class Worker:
             )
         )
         if session["provider"] == "codex" and session["backend"] == "protocol":
-            self.codex = Codex(self.proc)
+            self.codex = Codex(self.proc, skill_roots=spec.codex_skill_roots)
 
     async def run(self, session, prompt, emit, channel=None):
         self.steering = channel

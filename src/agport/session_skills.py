@@ -1,5 +1,6 @@
 """Validate session skill grants and provision native or MCP discovery."""
 
+import codecs
 import json
 import os
 import re
@@ -88,20 +89,61 @@ def bundle_file(directory, relative):
         ) from None
 
 
-def metadata(folder):
+def _infer(folder, stream):
+    """Derive a bounded catalog entry from the first paragraph of plain Markdown."""
+    name = Path(folder).name
+    if not NAME.fullmatch(name):
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("._-")[:64]
+    if not name:
+        raise PortError(f"Cannot infer a skill name from {folder}. Add YAML front matter.")
+    data = stream.read(HEADER_BYTES + 1)
+    try:
+        # A long paragraph may cross the byte limit in the middle of a character.
+        text = codecs.getincrementaldecoder("utf-8-sig")().decode(
+            data[:HEADER_BYTES], final=len(data) <= HEADER_BYTES
+        )
+    except UnicodeError:
+        raise PortError(f"Expected a UTF-8 text skill file in {folder}") from None
+    if "\0" in text:
+        raise PortError(f"Expected a UTF-8 text skill file in {folder}")
+    title = ""
+    paragraph = []
+    for line in text.splitlines():
+        line = line.strip()
+        heading = re.fullmatch(r"#{1,6}(?:\s+(.*))?", line)
+        if not line or heading:
+            if paragraph:
+                break
+            if heading and not title:
+                title = heading[1] or ""
+            continue
+        if len(paragraph) == 1 and re.fullmatch(r"=+|-+", line):
+            title = title or paragraph[0]
+            paragraph.clear()
+            continue
+        paragraph.append(line)
+    description = " ".join((" ".join(paragraph) or title).split())[:1024].rstrip()
+    if not description:
+        raise PortError(f"Cannot infer a skill description from {folder}/SKILL.md")
+    return {"name": name, "description": description, "path": folder}
+
+
+def _metadata(folder, stream):
+    """Return the catalog entry and whether a native copy needs a header."""
+    if stream.readline(16).rstrip(b"\r\n") != b"---":
+        stream.seek(0)
+        return _infer(folder, stream), True
+
     import yaml
 
-    with bundle_file(folder, "SKILL.md") as stream:
-        if stream.readline(16).rstrip(b"\r\n") != b"---":
-            raise PortError(f"Expected YAML front matter in {folder}/SKILL.md")
-        header = bytearray()
-        while True:
-            line = stream.readline(HEADER_BYTES + len(b"---\r\n") - len(header))
-            if line.rstrip(b"\r\n") == b"---":
-                break
-            if not line or len(header) + len(line) > HEADER_BYTES:
-                raise PortError("Unterminated skill front matter or header exceeds 16 KiB")
-            header.extend(line)
+    header = bytearray()
+    while True:
+        line = stream.readline(HEADER_BYTES + len(b"---\r\n") - len(header))
+        if line.rstrip(b"\r\n") == b"---":
+            break
+        if not line or len(header) + len(line) > HEADER_BYTES:
+            raise PortError("Unterminated skill front matter or header exceeds 16 KiB")
+        header.extend(line)
     try:
         # Inspect only the two literal fields. Don't construct arbitrary YAML
         # objects or expand nested aliases and merges in unrelated metadata.
@@ -127,7 +169,12 @@ def metadata(folder):
     description = info.get("description")
     if not description or not description.strip() or len(description) > 1024 or "\0" in description:
         raise PortError(f"Skill {name} needs a description of 1–1024 characters")
-    return {"name": name, "description": " ".join(description.split()), "path": folder}
+    return {"name": name, "description": " ".join(description.split()), "path": folder}, False
+
+
+def metadata(folder):
+    with bundle_file(folder, "SKILL.md") as stream:
+        return _metadata(folder, stream)[0]
 
 
 def select(values, parent=None):
@@ -180,9 +227,31 @@ def native(session):
     return session.get("skill_mode") == "native" and bool(session.get("skills"))
 
 
-def check_name(skill, folder):
-    if metadata(str(folder))["name"] != skill["name"]:
+def _check(skill, stream):
+    """Revalidate the assigned name and return any metadata needed for staging."""
+    info, plain = _metadata(skill["path"], stream)
+    if info["name"] != skill["name"]:
         raise PortError(f"Skill changed name since assignment: {skill['name']}")
+    return info if plain else None
+
+
+def needs_header(skill):
+    with bundle_file(skill["path"], "SKILL.md") as stream:
+        return _check(skill, stream) is not None
+
+
+def _chunks(stream, skill):
+    """Add front matter only to the root SKILL.md, preserving the original bytes."""
+    if skill is not None:
+        if info := _check(skill, stream):
+            import yaml
+
+            fields = {k: info[k] for k in ("name", "description")}
+            header = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True, width=4096)
+            yield f"---\n{header}---\n\n".encode()
+        stream.seek(0)
+    while chunk := stream.read(65536):
+        yield chunk
 
 
 def stage(skills, destination):
@@ -190,7 +259,7 @@ def stage(skills, destination):
     remaining = STAGE_BYTES
     entries = STAGE_ENTRIES
 
-    def copy_tree(folder, target, depth=0):
+    def copy_tree(skill, folder, target, depth=0):
         nonlocal remaining, entries
         if depth > 64:
             raise PortError("Skill directory nesting exceeds 64 levels")
@@ -207,12 +276,13 @@ def stage(skills, destination):
                     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
                     child = os.open(entry.name, flags, dir_fd=folder)
                     try:
-                        copy_tree(child, path, depth + 1)
+                        copy_tree(skill, child, path, depth + 1)
                     finally:
                         os.close(child)
                 elif entry.is_file(follow_symlinks=False):
                     with regular_file(folder, entry.name) as src, path.open("xb") as dst:
-                        while chunk := src.read(65536):
+                        root_doc = depth == 0 and entry.name == "SKILL.md"
+                        for chunk in _chunks(src, skill if root_doc else None):
                             remaining -= len(chunk)
                             if remaining < 0:
                                 raise PortError("Native skill bundles exceed 64 MiB")
@@ -228,8 +298,9 @@ def stage(skills, destination):
             raise PortError("Skill directory must be separate from the worker workspace")
         try:
             with directory_fd(skill["path"]) as folder:
-                copy_tree(folder, target)
-            check_name(skill, target)
+                copy_tree(skill, folder, target)
+            if not (target / "SKILL.md").is_file():
+                raise PortError(f"Cannot read skill file SKILL.md in {skill['path']}")
         except OSError as exc:
             raise PortError(f"Cannot stage skill {skill['name']}: {exc}") from None
 

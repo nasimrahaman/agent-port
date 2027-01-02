@@ -50,7 +50,7 @@ All three coding providers support [one foreground turn](architecture.md#foregro
 | `allowed_tools_effect` | None | `select_and_approve` | `approve` |
 | Other provider permission rules | — | `disallowed_tools` | `sandbox`, `disallowed_tools`, `tool_permission` |
 | `--no-agp-tools` on `new` | Yes | Yes | Yes |
-| Native skill delivery | App-server extra roots | Private plugin | Extra workspace |
+| Native skill delivery | App-server extra roots, private copies for plain Markdown | Private plugin | Extra workspace |
 | Named MCP header references, per-tool approval and filtering | Yes | Yes | Yes |
 | Opt-in `strict_mcp` | Reject | Yes | Reject |
 | Raw `mcp_config` file via session API | — | — | Yes |

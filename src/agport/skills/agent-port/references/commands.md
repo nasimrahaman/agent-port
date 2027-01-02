@@ -139,11 +139,11 @@ Read `effective_permission_mode` on the turn. A match confirms the request. If t
 
 ## Session skills
 
-- As operator, use `agp new codex --skill ./skills/review --skill ./skills/testing/SKILL.md` or `Session.create("codex", skills=["./skills/review", "./skills/testing"])`. Standalone MCP `new` and native `adopt` also take paths. Resolve relative paths from the caller's directory. Each `SKILL.md` needs YAML `name` and `description`.
+- As operator, use `agp new codex --skill ./skills/review --skill ./skills/testing/SKILL.md` or `Session.create("codex", skills=["./skills/review", "./skills/testing"])`. Standalone MCP `new` and native `adopt` also take paths. Resolve relative paths from the caller's directory. A plain `SKILL.md` uses its directory name and first paragraph for the catalog. For explicit YAML, include both `name` and `description`.
 - The default `native` mode uses the provider's own discovery. Request a skill explicitly with `-p '$review Check the diff'` on Codex, `-p '/agp:review Check the diff'` on Claude or `-p '/review Check the diff'` on Antigravity. Use single quotes in a shell. Native assignments enable headless slash command expansion on Antigravity.
 - In `mcp` mode, call `read_skill(name="review")` before using a matching skill. Request references with `read_skill(name="review", path="references/checklist.md")`. This text reader is available only in compatibility mode. It rejects symlinks and limits UTF-8 files to 256 KiB each.
-- To pass a subset to a child, use injected MCP `new(provider="claude", skills=["review"])`, `parent.spawn("claude", skills=["review"])` or `agp new claude --skill review` from the parent. Use the YAML name. Children inherit no AGP skills automatically. Leaf workers can read assigned skills.
-- Assigned children inherit the loading mode. Use only trusted directories without secrets. Native skills can run scripts and hooks under provider policy. Keep sources available on resume. Claude and Antigravity refresh private copies on launch, while Codex reads the original directories.
+- To pass a subset to a child, use injected MCP `new(provider="claude", skills=["review"])`, `parent.spawn("claude", skills=["review"])` or `agp new claude --skill review` from the parent. Use the name from the parent’s catalog. Children inherit no AGP skills automatically. Leaf workers can read assigned skills.
+- Assigned children inherit the loading mode. Use only trusted directories without secrets. Native skills can run scripts and hooks under provider policy. Keep sources available on resume. All three providers get private copies for plain Markdown. Codex reads the original directory when a YAML header is present. MCP reads the original files.
 
 ## Antigravity
 

@@ -650,11 +650,28 @@ agp show "$id" --json
 agp wait "$id"
 ```
 
-Use `--skill` with `new` or `adopt` on Codex, Claude Code and Antigravity
-across `exec`, `protocol` and `pty`. Paths resolve from the invoking directory
-even with `-C` or `--worktree`. Each `SKILL.md` needs a distinct `name` and a
-`description` in YAML front matter. To try the bundled guide, use
-`agp new claude --skill "$(agp prime --path)"`.
+Use `--skill` with `new`, `adopt` or `run` on Codex, Claude Code and Antigravity.
+Paths resolve from the invoking directory even with `-C` or `--worktree`.
+To try the bundled guide, use `agp new claude --skill "$(agp prime --path)"`.
+
+A plain Markdown file at `skills/review/SKILL.md` is enough.
+
+```markdown
+# Review
+
+Review changes for regressions and missing tests.
+
+Start with the staged diff. Report the file and line for each finding.
+```
+
+AGP infers `review` from the directory and uses the first paragraph as the
+description. It looks in the first 16 KiB, folds whitespace and takes up to
+1,024 characters. A heading alone can supply the description. **The description
+is visible in the skill catalog**, so keep private details out of it.
+Use distinct directory names. AGP replaces spaces and unsupported characters
+with hyphens and limits names to 64 characters. To override either field,
+provide both `name` and `description` in YAML front matter. An opening `---`
+requires a valid header.
 
 New assignments use **native discovery**. AGP records the names, descriptions,
 absolute paths and `skill_mode` in `agp show ID --json`. It provisions the
@@ -672,8 +689,10 @@ This works with `--max-children 0`.
 include scripts, hooks and provider-specific permissions. In Antigravity,
 leading slash commands can expand on headless turns with native skills.
 Provider policy, naming conflicts and skill metadata can affect availability.
-Keep the source directories in place. Codex reads them directly. Claude and
-Antigravity get fresh private copies on worker launch, removed on worker exit.
+Keep the source directories in place. For plain Markdown, AGP adds the
+generated header to a private native copy and leaves the source untouched.
+Codex reads skills with existing headers directly. Claude and Antigravity
+always get fresh private copies. Copies are removed on worker exit.
 Copies preserve executable scripts, omit dotfiles and `__pycache__` and reject
 links and special files. Staging is bounded to 64 MiB and 4,096 entries per worker.
 
@@ -686,7 +705,7 @@ an override. The worker still exits after each turn.
 For older CLIs or a text-only reader, choose `--skill-mode mcp` on `new` or
 `adopt` (`skill_mode="mcp"` in Python and operator MCP). AGP supplies the
 catalog and `read_skill(name="review", path="references/checklist.md")`.
-Omit `path` for `SKILL.md`. The tool reads current UTF-8 files up to 256 KiB
+Omit `path` for the original `SKILL.md`. The tool reads current UTF-8 files up to 256 KiB
 inside the skill directory, rejects symlinks and never executes scripts.
 Earlier sessions keep this mode. AGP never retries a prompt in a different mode.
 
@@ -698,7 +717,7 @@ child = lead.spawn("agy", skills=["testing"], prompt="Check test coverage.")
 ```
 
 Children start with no AGP skills. When you pass skills they use the parent's
-mode. Use the original YAML names (`review` even for `/agp:review`) from the parent's
+mode. Use the assigned names (`review` even for `/agp:review`) from the parent's
 catalog using `spawn`, injected MCP `new(provider="agy", skills=["testing"])`
 or `agp new agy --skill testing` inside the parent. Operator MCP `new` and
 `adopt` take paths just like the CLI. For a permanent link to AGP's own
