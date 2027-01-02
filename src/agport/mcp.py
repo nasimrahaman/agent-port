@@ -40,7 +40,7 @@ MCP_CONTROLS = {
 SKILLS = {
     "type": "array",
     "items": TEXT,
-    "description": "Session skill directories or SKILL.md paths.",
+    "description": "Skill directories or SKILL.md paths. Plain Markdown uses the directory name and first paragraph.",
 }
 SKILL_MODE = {
     **TEXT,

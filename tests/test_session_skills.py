@@ -6,10 +6,12 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
+import yaml
 from test_port import PortTestCase, cli
 
-from agport import Client, PortError, Session, TurnError
+from agport import Client, PortError, Session, TurnError, session_skills
 from agport.mcp import catalog, invoke
 from agport.providers import launch
 
@@ -39,6 +41,136 @@ class SessionSkills(PortTestCase):
             f"---\nname: {name}\ndescription: >-\n  META-{name}\n  in scope\n---\n\nBODY-{name}\n"
         )
         return folder
+
+    def test_plain_markdown_native_copies_and_mixed_codex_roots(self):
+        source = self.root / "review notes"
+        source.mkdir()
+        doc = source / "SKILL.md"
+        body = '# Review\r\n\r\nCheck: "quotes" & YAML\r\n  across lines ✓\r\n\r\nPrivate detail.'
+        doc.write_bytes(body.encode())
+        (source / "notes.md").write_text("See also")
+        (source / ".hidden").write_text("private")
+        original = {"name": "review-notes", "description": 'Check: "quotes" & YAML across lines ✓'}
+        for provider in ("codex", "claude", "agy"):
+            with self.subTest(provider=provider):
+                session = Session.create(
+                    provider, backend="protocol", skills=[doc, self.a], prompt="hello"
+                )
+                session.wait(timeout=8)
+                self.assertEqual(
+                    session.info()["skills"][0], {**original, "path": str(source.resolve())}
+                )
+                if provider == "codex":
+                    root, authored = self.recorded("roots")[-1]
+                    self.assertEqual(authored, str(self.a.resolve()))
+                    copy = Path(root)
+                else:
+                    (workspace,) = self.home.glob(f"{provider}-*")
+                    base = workspace if provider == "claude" else workspace / ".agents"
+                    copy = base / "skills" / "review-notes"
+                    self.assertEqual(
+                        (base / "skills/proof-a/SKILL.md").read_bytes(),
+                        (self.a / "SKILL.md").read_bytes(),
+                    )
+                self.assertNotEqual(copy, source)
+                staged = (copy / "SKILL.md").read_bytes()
+                header, content = staged.split(b"\n---\n\n", 1)
+                self.assertEqual(yaml.safe_load(header), original)
+                self.assertEqual(content, body.encode())
+                self.assertEqual((copy / "notes.md").read_text(), "See also")
+                self.assertFalse((copy / ".hidden").exists())
+                session.close()
+                self.assertFalse(copy.exists())
+                self.assertEqual(doc.read_bytes(), body.encode())
+
+    def test_plain_markdown_mcp_catalog_and_child_reads_keep_original(self):
+        source = self.root / "review"
+        source.mkdir()
+        doc = source / "SKILL.md"
+        body = "# Review\n\nReview the changes.\n\nDetails for the reader."
+        doc.write_text(body)
+        sid = cli("new", "claude", "--skill", str(doc), "--skill-mode", "mcp")
+        self.stop()
+        parent = Session(sid)
+        self.assertEqual(
+            parent.info()["skills"],
+            [
+                {
+                    "name": "review",
+                    "description": "Review the changes.",
+                    "path": str(source.resolve()),
+                }
+            ],
+        )
+        child = parent.spawn("agy", skills=["review"])
+        self.assertEqual(child.info()["skill_mode"], "mcp")
+        self.assertEqual(Client(parent=child.id).call("read_skill", name="review"), body)
+        parent.send("check")
+        parent.wait(timeout=8)
+        self.assertIn("Review the changes.", self.trace.read_text())
+        self.assertNotIn("Details for the reader.", self.trace.read_text())
+
+    def test_plain_markdown_codex_remote_and_foreground_cleanup(self):
+        source = self.root / "review"
+        source.mkdir()
+        doc = source / "SKILL.md"
+        doc.write_text("Check files.")
+        for backend in ("exec", "pty"):
+            s = Session.create("codex", backend=backend, skills=[source], prompt="hello")
+            s.wait(timeout=8)
+            s.close()
+            (root,) = self.recorded("roots")[-1]
+            self.assertNotEqual(root, str(source.resolve()))
+            self.assertFalse(Path(root).exists())
+        with patch.dict(os.environ, AGP_FIXTURE_NO_AGP_TOOLS="1"):
+            cli("run", "codex", "--skill", str(source), "-p", "hello")
+        (root,) = self.recorded("roots")[-1]
+        self.assertFalse(Path(root).exists())
+        self.assertEqual(doc.read_text(), "Check files.")
+
+    def test_plain_markdown_limits_and_duplicate_names(self):
+        source = self.root / "proof-a"
+        source.mkdir()
+        doc = source / "SKILL.md"
+        doc.write_text("# A short title")
+        self.assertEqual(session_skills.metadata(str(source))["description"], "A short title")
+        with self.assertRaisesRegex(PortError, "Duplicate skill name"):
+            Session.create("codex", skills=[source, self.a])
+        doc.write_text("a" + "✓" * 8000)
+        entry = session_skills.metadata(str(source))
+        self.assertEqual(len(entry["description"]), 1024)
+        with (
+            patch.object(session_skills, "STAGE_BYTES", doc.stat().st_size),
+            self.assertRaisesRegex(PortError, "exceed"),
+        ):
+            session_skills.stage([entry], self.root / "stage")
+        for raw in (b"\xff", b"body\0", b" \n\t", b"---\nname: broken\n"):
+            doc.write_bytes(raw)
+            with self.assertRaises(PortError):
+                session_skills.metadata(str(source))
+
+    def test_plain_codex_refreshes_from_source_and_rejects_replaced_links(self):
+        source = self.root / "review"
+        source.mkdir()
+        doc = source / "SKILL.md"
+        doc.write_text("Check files.")
+        s = Session.create("codex", skills=[source], prompt="one")
+        s.wait(timeout=8)
+        first = Path(self.recorded("roots")[-1][0])
+        self.stop()
+        self.assertFalse(first.exists())
+        doc.write_text("Check files.\n\nNew instructions.")
+        s.send("two")
+        self.assertEqual(s.wait(timeout=8), "resumed:two")
+        second = Path(self.recorded("roots")[-1][0])
+        self.assertIn("New instructions.", (second / "SKILL.md").read_text())
+        self.assertEqual(s.info()["skills"][0]["path"], str(source.resolve()))
+        self.stop()
+        (source / "linked").symlink_to(self.b)
+        s.send("three")
+        with self.assertRaisesRegex(TurnError, "symlink"):
+            s.wait(timeout=8)
+        self.assertEqual(len(self.recorded("turn")), 2)
 
     def test_cli_catalog_persists_across_resume_without_changing_user_text(self):
         row = json.loads(
@@ -480,7 +612,7 @@ class SessionSkills(PortTestCase):
         path = invalid / "SKILL.md"
         for source in (
             "",
-            "no header",
+            "   \n\t",
             "---\nname: [\n---",
             "---\nname: x\n---",
             "---\nname: ../x\ndescription: text\n---",

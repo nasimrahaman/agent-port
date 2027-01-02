@@ -337,7 +337,7 @@ def parser():
             dest="skills",
             action="append",
             metavar="DIR",
-            help="assign a skill directory or SKILL.md (repeatable, children can use granted names)",
+            help="assign a directory or SKILL.md (plain Markdown or YAML front matter, repeatable)",
         )
         p.add_argument(
             "--skill-mode",

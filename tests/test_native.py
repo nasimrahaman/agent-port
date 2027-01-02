@@ -149,6 +149,8 @@ class NativeSessions(NativeCase):
         self.assertEqual(Session.adopt(ref, skills=[skill]).id, row["id"])
         with self.assertRaisesRegex(PortError, "different skills"):
             self.client.adopt(ref, skills=[])
+        # A plain Markdown source grants the same name and description.
+        (skill / "SKILL.md").write_text("# Review\n\nReview changes.\n")
         other = invoke(
             self.client,
             "adopt",
